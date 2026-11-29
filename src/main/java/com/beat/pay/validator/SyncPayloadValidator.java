@@ -1,4 +1,4 @@
-package com.beat.pay.Validator;
+package com.beat.pay.validator;
 
 import com.beat.pay.common.ChangeRejectedException;
 import com.beat.pay.common.Constants;

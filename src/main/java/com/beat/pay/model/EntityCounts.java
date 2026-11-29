@@ -25,4 +25,16 @@ public class EntityCounts {
 
     /** 通知 */
     private Integer notifications;
+
+    /** 计时器会话 */
+    private Integer timerSessions;
+
+    /** 同步变更 */
+    private Integer syncChanges;
+
+    /** 迁移任务 */
+    private Integer migrationTasks;
+
+    /** 同步回执 */
+    private Integer receipts;
 }
