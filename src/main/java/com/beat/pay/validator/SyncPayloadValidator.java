@@ -4,9 +4,7 @@ import com.beat.pay.common.ChangeRejectedException;
 import com.beat.pay.common.Constants;
 import com.beat.pay.common.ErrorCode;
 import com.beat.pay.config.BizProperties;
-import com.beat.pay.dto.record.SettingsDTO;
-import com.beat.pay.dto.record.WorkRecordDTO;
-import com.beat.pay.dto.record.WorkSegmentDTO;
+import com.beat.pay.dto.record.*;
 import com.beat.pay.dto.sync.SyncChange;
 import com.beat.pay.enums.EntityType;
 import com.beat.pay.enums.PayMode;
@@ -31,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
@@ -40,9 +39,9 @@ import java.util.Set;
  * Push 里单条变更的校验：只检查，不写库。
  * 不合格就抛 ChangeRejectedException，调用方捕获后转成 REJECTED 结果。
  * 三层检查，由外到内：
- *   1. 把 payload（一段 JSON）转成 DTO，格式不对就拒绝
- *   2. 用 DTO 上的注解（@NotNull、@Min、@Size…）校验
- *   3. 业务规则（需求 5.6）：时间、分段、金额
+ * 1. 把 payload（一段 JSON）转成 DTO，格式不对就拒绝
+ * 2. 用 DTO 上的注解（@NotNull、@Min、@Size…）校验
+ * 3. 业务规则（需求 5.6）：时间、分段、金额
  */
 @Component
 @Slf4j
@@ -53,11 +52,12 @@ public class SyncPayloadValidator {
 	private static final int MAX_PARTS_PER_SEGMENT = 10;
 	private static final int MAX_TAGS = 20;
 	private static final int MAX_TAG_LENGTH = 50;
-	private static final int MAX_BASE_RATE_CENTS = 1_000_000;   // 1 万元/小时，防止离谱数值
+	private static final int MAX_BASE_RATE_CENTS = 1_000_0000;   // 10 万元/小时，防止离谱数值
 	private static final int MAX_MINUTES = 24 * 60;
 	private static final int MAX_LIST_SIZE = 100;
 	private static final int MAX_MOTIVATION_LENGTH = 200;
-
+	private static final int MAX_ID_LENGTH = 36;
+	private static final long MAX_PAYROLL_CENTS = 10_000_000_00L;   // 1000 万元
 	private final ObjectMapper objectMapper;
 	private final Validator validator;
 	private final BizProperties bizProps;
@@ -67,15 +67,11 @@ public class SyncPayloadValidator {
 	 */
 	public Object validateAndParse(SyncChange change) {
 		EntityType type = change.getEntityType();
-		if (type != EntityType.WORK_RECORD && type != EntityType.SETTINGS) {
-			throw fail(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + type);
-		}
-
 		if (change.getOp() == SyncOp.DELETE) {
 			if (type == EntityType.SETTINGS) {
 				throw fail(ErrorCode.INVALID_PARAM, "设置不能删除");
 			}
-			if (change.getEntityId().length() > 36) {
+			if (change.getEntityId().length() > MAX_ID_LENGTH) {
 				throw fail(ErrorCode.INVALID_PARAM, "entityId 过长");
 			}
 			return null;
@@ -84,8 +80,52 @@ public class SyncPayloadValidator {
 		return switch (type) {
 			case WORK_RECORD -> parseWorkRecord(change);
 			case SETTINGS -> parseSettings(change);
-			default -> throw fail(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + type);
+			case GOAL -> parseGoal(change);
+			case SCHEDULE -> parseSchedule(change);
+			case PAYROLL -> parsePayroll(change);
+			case NOTIFICATION -> parseNotification(change);
+//			default -> throw fail(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + type);
 		};
+	}
+
+	private NotificationDTO parseNotification(SyncChange change) {
+		NotificationDTO dto = readPayload(change.getPayload(), NotificationDTO.class);
+		checkAnnotations(dto);
+		if (!change.getEntityId().equals(dto.getId())) {
+			throw fail(ErrorCode.INVALID_PARAM, "payload.id 与 entityId 不一致");
+		}
+		if (dto.getId().length() > MAX_ID_LENGTH) {
+			throw fail(ErrorCode.INVALID_PARAM, "id 过长");
+		}
+		if (dto.getTitle().length() > 100) {
+			throw fail(ErrorCode.INVALID_PARAM, "title 过长");
+		}
+		if (dto.getContent() != null && dto.getContent().length() > 500) {
+			throw fail(ErrorCode.INVALID_PARAM, "content 过长");
+		}
+		if (dto.getGoalId() != null && dto.getGoalId().length() > MAX_ID_LENGTH) {
+			throw fail(ErrorCode.INVALID_PARAM, "goalId 过长");
+		}
+		return dto;
+	}
+
+	private PayrollDTO parsePayroll(SyncChange change) {
+		PayrollDTO dto = readPayload(change.getPayload(), PayrollDTO.class);
+		checkAnnotations(dto);
+		if (!change.getEntityId().equals(dto.getId())) {
+			throw fail(ErrorCode.INVALID_PARAM, "payload.id 与 entityId 不一致");
+		}
+		if (dto.getId().length() > MAX_ID_LENGTH) {
+			throw fail(ErrorCode.INVALID_PARAM, "id 过长");
+		}
+		if (!dto.getPayMonth().matches("\\d{4}-(0[1-9]|1[0-2])")) {
+			throw fail(ErrorCode.INVALID_PARAM, "payMonth 格式错误");
+		}
+		if (dto.getGrossCents() < 0 || dto.getGrossCents() > MAX_PAYROLL_CENTS
+				|| dto.getNetCents() < 0 || dto.getNetCents() > MAX_PAYROLL_CENTS) {
+			throw fail(ErrorCode.AMOUNT_OUT_OF_RANGE, "金额超出合理区间");
+		}
+		return dto;
 	}
 
 	// ------------------------------------------------------------------
@@ -105,7 +145,9 @@ public class SyncPayloadValidator {
 		return dto;
 	}
 
-	/** 需求 5.6「时间顺序」「时间合理性」 */
+	/**
+	 * 需求 5.6「时间顺序」「时间合理性」
+	 */
 	private void checkTime(WorkRecordDTO dto) {
 		BizProperties.Timer timer = bizProps.getTimer();
 		long now = System.currentTimeMillis();
@@ -133,7 +175,9 @@ public class SyncPayloadValidator {
 		}
 	}
 
-	/** 需求 5.6「分段不重叠且升序」「时长一致性」 */
+	/**
+	 * 需求 5.6「分段不重叠且升序」「时长一致性」
+	 */
 	private void checkSegments(WorkRecordDTO dto) {
 		List<WorkSegmentDTO> segments = dto.getSegments();
 		if (segments.isEmpty()) {
@@ -184,7 +228,9 @@ public class SyncPayloadValidator {
 		}
 	}
 
-	/** 计价片段：这几个字段在 DTO 上没有 @Min，这里补上 */
+	/**
+	 * 计价片段：这几个字段在 DTO 上没有 @Min，这里补上
+	 */
 	private void checkParts(WorkSegmentDTO seg) {
 		List<PricingPart> parts = seg.getParts();
 		if (parts == null) {
@@ -200,7 +246,9 @@ public class SyncPayloadValidator {
 		}
 	}
 
-	/** 需求 5.6「金额区间」；5.5「记录总额 = 各片段金额之和」 */
+	/**
+	 * 需求 5.6「金额区间」；5.5「记录总额 = 各片段金额之和」
+	 */
 	private void checkAmount(WorkRecordDTO dto) {
 		long sumEarn = 0;
 		for (WorkSegmentDTO seg : dto.getSegments()) {
@@ -290,7 +338,9 @@ public class SyncPayloadValidator {
 	// 费率区间（法定：基础×1.0 ~ ×3.0；自定义：基础和三档里最小/最大的）
 	// ------------------------------------------------------------------
 
-	/** @return {最低费率, 最高费率}，单位：分/小时 */
+	/**
+	 * @return {最低费率, 最高费率}，单位：分/小时
+	 */
 	private long[] rateBounds(PayRule rule) {
 		long base = rule.getBaseRateCents();
 		if (rule.getPayMode() == PayMode.STATUTORY) {
@@ -309,7 +359,9 @@ public class SyncPayloadValidator {
 		return new long[]{min, max};
 	}
 
-	/** 留空或 0：用基础时薪；倍数：基础×倍数；单价：元/小时 ×100 换成分 */
+	/**
+	 * 留空或 0：用基础时薪；倍数：基础×倍数；单价：元/小时 ×100 换成分
+	 */
 	private long resolveRate(RateInput in, long base) {
 		if (in == null || in.getInputType() == null || in.getInputType() == RateInputType.NONE
 				|| in.getValue() == null || in.getValue().isBlank()) {
@@ -333,11 +385,40 @@ public class SyncPayloadValidator {
 		return (int) Math.min(v, Integer.MAX_VALUE);
 	}
 
+	private GoalDTO parseGoal(SyncChange change) {
+		GoalDTO goalDTO = readPayload(change.getPayload(), GoalDTO.class);
+		checkAnnotations(goalDTO);
+		if (!change.getEntityId().equals(goalDTO.getId())) {
+			throw fail(ErrorCode.INVALID_PARAM, "目标ID不匹配");
+		}
+		if (goalDTO.getId().length() > MAX_ID_LENGTH) {
+			throw fail(ErrorCode.INVALID_PARAM, "id长度不匹配");
+		}
+		return goalDTO;
+	}
+
+	private ScheduleDTO parseSchedule(SyncChange change) {
+		ScheduleDTO dto = readPayload(change.getPayload(), ScheduleDTO.class);
+		checkAnnotations(dto);
+		try {
+			LocalDate.parse(change.getEntityId());
+		} catch (DateTimeParseException e) {
+			throw fail(ErrorCode.INVALID_PARAM, "entityId 日期格式错误");
+		}
+		if (!change.getEntityId().equals(dto.getId())
+				|| !change.getEntityId().equals(dto.getDate().toString())) {
+			throw fail(ErrorCode.INVALID_PARAM, "排班 id 或日期与 entityId 不一致");
+		}
+		return dto;
+	}
+
 	// ------------------------------------------------------------------
 	// 通用：解析 payload、注解校验
 	// ------------------------------------------------------------------
 
-	/** 第 1 层：JSON → DTO。字段类型不对、枚举值不认识、日期格式错误等都会在这里被拒绝 */
+	/**
+	 * 第 1 层：JSON → DTO。字段类型不对、枚举值不认识、日期格式错误等都会在这里被拒绝
+	 */
 	private <T> T readPayload(JsonNode payload, Class<T> type) {
 		if (payload == null || payload.isNull() || !payload.isObject()) {
 			throw fail(ErrorCode.INVALID_PARAM, "UPSERT 缺少 payload");
@@ -350,7 +431,9 @@ public class SyncPayloadValidator {
 		}
 	}
 
-	/** 第 2 层：执行 DTO 上的 @NotNull / @Min / @Size 等注解，取排序后的第一条错误，保证结果稳定 */
+	/**
+	 * 第 2 层：执行 DTO 上的 @NotNull / @Min / @Size 等注解，取排序后的第一条错误，保证结果稳定
+	 */
 	private void checkAnnotations(Object dto) {
 		validator.validate(dto).stream()
 				.map(v -> v.getPropertyPath() + " " + v.getMessage())

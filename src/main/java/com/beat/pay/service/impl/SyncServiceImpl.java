@@ -3,6 +3,7 @@ package com.beat.pay.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.beat.pay.dto.record.GoalDTO;
 import com.beat.pay.validator.SyncPayloadValidator;
 import com.beat.pay.common.BizException;
 import com.beat.pay.common.ChangeRejectedException;
@@ -68,7 +69,7 @@ public class SyncServiceImpl implements SyncService {
 	private static final List<String> SETTINGS_MERGE_UNITS = List.of(
 			"payRule", "switches", "timerReminderMinutes", "motivationSource",
 			"customMotivations", "theme", "onboarded", "toolsOrder", "toolsHidden");
-	
+
 	/**
 	 * 处理客户端的同步推送请求，将多个数据变更应用到服务端。
 	 * 执行过程包括设备校验、幂等性检查、逐条变更应用及游标更新。
@@ -156,6 +157,7 @@ public class SyncServiceImpl implements SyncService {
 		SyncPushItemResult result = switch (change.getEntityType()) {
 			case WORK_RECORD -> applyWorkRecord(userId, deviceId, change, (WorkRecordDTO) parsed, now);
 			case SETTINGS -> applySettings(userId, deviceId, change, (SettingsDTO) parsed, now);
+			case GOAL -> applyGoal(userId, deviceId, change, (GoalDTO) parsed, now);
 			default -> rejected(change, ErrorCode.INVALID_PARAM, "暂不支持的实体类型");
 		};
 		// 保存变更级幂等记录，仅记录成功处理的变更（ACCEPTED 或 CONFLICT）
@@ -923,6 +925,7 @@ public class SyncServiceImpl implements SyncService {
 		r.setServerTime(now);
 		return r;
 	}
+
 	/**
 	 * 查询同步状态：服务端游标、设备最后同步时间、各实体数量、是否有进行中的计时。
 	 *
@@ -1111,6 +1114,146 @@ public class SyncServiceImpl implements SyncService {
 		return result;
 	}
 
+	/**
+	 * 目标（GOAL）的 Push 落库：按「较新者生效」规则决策后写库、写变更日志并返回单条结果。
+	 * 注意：DELETE 操作时 dto 为 null，实体 id 一律取 change.getEntityId()。
+	 *
+	 * @param dto UPSERT 时为解析好的目标内容，DELETE 时为 null
+	 */
+	private SyncPushItemResult applyGoal(Long userId, String deviceId, SyncChange change,
+	                                     GoalDTO dto, long now) {
+		String goalId = change.getEntityId();
+
+		// 1. 查当前行（带 user_id，不加 deleted 条件：墓碑也要查出来）
+		BeatGoal current = goalMapper.selectOne(new LambdaQueryWrapper<BeatGoal>()
+				.eq(BeatGoal::getUserId, userId)
+				.eq(BeatGoal::getId, goalId));
+
+		// 2. 用数据库里的行组装元数据（行不存在传 null）
+		CurrentMeta meta = null;
+		if (current != null) {
+			meta = new CurrentMeta();
+			meta.version = current.getVersion();
+			meta.deleted = Boolean.TRUE.equals(current.getDeleted());
+			meta.updatedAt = current.getUpdatedAt();
+		}
+
+		// 3. 决策
+		LwwAction action = decide(change.getOp(), change.getBaseVersion(), change.getClientUpdatedAt(), meta);
+
+		return switch (action) {
+			// 新建
+			case INSERT -> {
+				// 预检：这个 id 是否已被别的用户占用（用户自己的行上面已经查过了）
+				Long used = goalMapper.selectCount(new LambdaQueryWrapper<BeatGoal>()
+						.eq(BeatGoal::getId, goalId));
+				if (used > 0) {
+					// 用和 A 分支相同的通用文案，不透露"属于别人"
+					yield rejected(change, ErrorCode.INVALID_PARAM, "实体 id 不可用");
+				}
+				BeatGoal goal = BeanUtil.copyProperties(dto, BeatGoal.class, "updatedAt", "version", "deleted");
+				goal.setUserId(userId);
+				goal.setVersion(1);
+				goal.setDeleted(false);
+				goal.setClientUpdatedAt(change.getClientUpdatedAt());
+				goal.setOriginDeviceId(deviceId);
+				goal.setCreatedAt(now);
+				goal.setUpdatedAt(now);
+				goalMapper.insert(goal);
+				saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, toGoalDto(reload(userId, goalId)));
+				yield accepted(change, 1, Resolution.NONE);
+			}
+			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
+			case UPDATE, RESTORE -> {
+				// decide 保证走到这里时行必然存在，防御性兜底
+				if (current == null) {
+					throw new IllegalStateException("目标行不存在，无法更新 entityId=" + goalId);
+				}
+				int newVersion = current.getVersion() + 1;
+				int rows = goalMapper.update(null, new LambdaUpdateWrapper<BeatGoal>()
+						.eq(BeatGoal::getUserId, userId)
+						.eq(BeatGoal::getId, goalId)
+						.eq(BeatGoal::getVersion, current.getVersion())   // 乐观条件：服务端当前版本
+						.set(BeatGoal::getName, dto.getName())
+						.set(BeatGoal::getTargetAmountCents, dto.getTargetAmountCents())
+						// 以下三列可为空，.set(列, null) 才能清空
+						.set(BeatGoal::getTargetDate, dto.getTargetDate())
+						.set(BeatGoal::getRewardText, dto.getRewardText())
+						.set(BeatGoal::getAchievedAt, dto.getAchievedAt())
+						.set(BeatGoal::getVersion, newVersion)
+						.set(BeatGoal::getDeleted, false)
+						.set(BeatGoal::getClientUpdatedAt, change.getClientUpdatedAt())
+						.set(BeatGoal::getOriginDeviceId, deviceId)
+						.set(BeatGoal::getUpdatedAt, now));
+				if (rows != 1) {
+					throw new IllegalStateException("更新目标失败 entityId=" + goalId);
+				}
+				// 快照取写入后的行，保证版本、updatedAt 是服务端的值
+				saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, toGoalDto(reload(userId, goalId)));
+				yield accepted(change, newVersion, Resolution.NONE);
+			}
+			// 软删除
+			case SOFT_DELETE -> {
+				// decide 保证走到这里时行必然存在，防御性兜底
+				if (current == null) {
+					throw new IllegalStateException("目标行不存在，无法删除 entityId=" + goalId);
+				}
+				int newVersion = current.getVersion() + 1;
+				int rows = goalMapper.update(null, new LambdaUpdateWrapper<BeatGoal>()
+						.eq(BeatGoal::getUserId, userId)
+						.eq(BeatGoal::getId, goalId)
+						.eq(BeatGoal::getVersion, current.getVersion())
+						.set(BeatGoal::getDeleted, true)
+						.set(BeatGoal::getVersion, newVersion)
+						.set(BeatGoal::getClientUpdatedAt, change.getClientUpdatedAt())
+						.set(BeatGoal::getOriginDeviceId, deviceId)
+						.set(BeatGoal::getUpdatedAt, now));
+				if (rows != 1) {
+					throw new IllegalStateException("删除目标失败 entityId=" + goalId);
+				}
+				// DELETE 日志不带快照
+				saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
+				yield accepted(change, newVersion, Resolution.NONE);
+			}
+			// 无事可做（行不存在或已是墓碑）：返回当前版本，没有行则为 0
+			case NOOP -> accepted(change, current == null ? 0 : current.getVersion(), Resolution.NONE);
+			// 保留服务端：不写库、不写日志，返回服务端当前行的快照
+			case KEEP_SERVER -> {
+				// decide 保证走到这里时行必然存在，防御性兜底
+				if (current == null) {
+					throw new IllegalStateException("目标行不存在，无法保留服务端版本 entityId=" + goalId);
+				}
+				SyncPushItemResult result = accepted(change, current.getVersion(), Resolution.SERVER_KEPT);
+				result.setStatus(PushStatus.CONFLICT);
+				result.setServerPayload(objectMapper.valueToTree(toGoalDto(current)));
+				yield result;
+			}
+		};
+	}
+
+	/** 重新读一遍当前行（用于生成写入后的快照）。 */
+	private BeatGoal reload(Long userId, String goalId) {
+		return goalMapper.selectOne(new LambdaQueryWrapper<BeatGoal>()
+				.eq(BeatGoal::getUserId, userId)
+				.eq(BeatGoal::getId, goalId));
+	}
+
+	/** 目标实体转 GoalDTO（用于变更日志快照和 serverPayload）。 */
+	private GoalDTO toGoalDto(BeatGoal g) {
+		GoalDTO d = new GoalDTO();
+		d.setId(g.getId());
+		d.setVersion(g.getVersion());
+		d.setUpdatedAt(g.getUpdatedAt());
+		d.setDeleted(Boolean.TRUE.equals(g.getDeleted()));
+		d.setName(g.getName());
+		d.setTargetAmountCents(g.getTargetAmountCents());
+		d.setTargetDate(g.getTargetDate());
+		d.setRewardText(g.getRewardText());
+		d.setAchievedAt(g.getAchievedAt());
+		return d;
+	}
+
+
 	// 通用工具方法
 
 	/**
@@ -1166,4 +1309,52 @@ public class SyncServiceImpl implements SyncService {
 		return v == null ? null : toJson(v);
 	}
 
+	static class CurrentMeta {
+		int version;
+		boolean deleted;
+		Long updatedAt;
+	}
+
+	/**
+	 * 「较新者生效」决策：根据操作类型、客户端版本/时间与服务端当前行的元数据，决定该怎么处理。
+	 * 纯函数，不访问数据库；供目标、日程、工资单、通知四类实体共用。
+	 *
+	 * @param op              操作类型（UPSERT / DELETE）
+	 * @param baseVersion     客户端编辑时所基于的服务端版本（新建为 0）
+	 * @param clientUpdatedAt 客户端修改时间（毫秒），可为 null，null 按 0 处理（永远不算"更新"）
+	 * @param current         服务端当前行的元数据；行不存在时传 null（墓碑行也要传，不是 null）
+	 * @return 应执行的动作
+	 */
+	private LwwAction decide(SyncOp op, int baseVersion, Long clientUpdatedAt, CurrentMeta current) {
+		long clientTime = clientUpdatedAt == null ? 0 : clientUpdatedAt;
+
+		if (op == SyncOp.UPSERT) {
+			// 服务端没有这一行：新建
+			if (current == null) {
+				return LwwAction.INSERT;
+			}
+			// 「客户端更新」：严格大于，时间相等不算
+			boolean clientNewer = clientTime > current.updatedAt;
+			// 墓碑：只看时间，不看版本。客户端更新则恢复，否则保留服务端（墓碑）
+			if (current.deleted) {
+				return clientNewer ? LwwAction.RESTORE : LwwAction.KEEP_SERVER;
+			}
+			// 正常行：版本一致，或版本不一致但客户端更新，则覆盖；否则保留服务端
+			if (baseVersion == current.version || clientNewer) {
+				return LwwAction.UPDATE;
+			}
+			return LwwAction.KEEP_SERVER;
+		}
+
+		// ---- DELETE ----
+		// 行不存在或已经是墓碑：无事可做（幂等）
+		if (current == null || current.deleted) {
+			return LwwAction.NOOP;
+		}
+		// 正常行：版本一致，或客户端更新，则软删除；否则保留服务端
+		if (baseVersion == current.version || clientTime > current.updatedAt) {
+			return LwwAction.SOFT_DELETE;
+		}
+		return LwwAction.KEEP_SERVER;
+	}
 }

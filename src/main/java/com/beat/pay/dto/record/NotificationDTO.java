@@ -3,6 +3,7 @@ package com.beat.pay.dto.record;
 import com.beat.pay.enums.NotificationType;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /** 通知 */
@@ -30,6 +31,7 @@ public class NotificationDTO {
     private String title;
 
     /** 内容 */
+    @Size(max = 500)
     private String content;
 
     /** 关联目标 */
