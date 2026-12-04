@@ -59,4 +59,9 @@ public class BeatMigrationTask extends BaseEntity {
 
     /** 任务过期时间 */
     private Long expiresAt;
+    /** 已接收游客工时记录总时长（毫秒），commit 校验用 */
+    private Long totalDurationMs;
+
+    /** 已接收游客工时记录总金额（分），commit 校验用 */
+    private Long totalEarnCents;
 }

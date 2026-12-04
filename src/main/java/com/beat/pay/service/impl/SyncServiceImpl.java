@@ -17,7 +17,6 @@ import com.beat.pay.config.BizProperties;
 import com.beat.pay.converter.WorkRecordConverter;
 import com.beat.pay.dto.record.SettingsDTO;
 import com.beat.pay.dto.record.WorkRecordDTO;
-import com.beat.pay.dto.record.WorkSegmentDTO;
 import com.beat.pay.dto.sync.*;
 import com.beat.pay.entity.*;
 import com.beat.pay.enums.*;
@@ -25,11 +24,11 @@ import com.beat.pay.mapper.*;
 import com.beat.pay.model.EntityCounts;
 import com.beat.pay.model.PayRule;
 import com.beat.pay.service.SyncService;
+import com.beat.pay.service.support.SyncWriteSupport;
 import com.beat.pay.util.IdUtils;
 import com.beat.pay.util.IdempotencyHelper;
 import com.beat.pay.util.JobUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -66,8 +65,8 @@ public class SyncServiceImpl implements SyncService {
 	private final BeatPayrollMapper payrollMapper;
 	private final BeatNotificationMapper notificationMapper;
 	private final BeatTimerSessionMapper timerSessionMapper;
-	//	private final BeatMigrationTaskMapper migrationTaskMapper;
 	private final JobUtils jobUtils;
+	private final SyncWriteSupport syncWriteSupport;
 
 	/**
 	 * 设置字段级合并的合并单位。
@@ -91,7 +90,7 @@ public class SyncServiceImpl implements SyncService {
 	@Transactional(rollbackFor = Exception.class)
 	public SyncPushResult push(Long userId, String idemKey, SyncPushRequest req) {
 		// 1. 校验设备是否已绑定到当前用户，未绑定则拒绝推送
-		chkDevice(userId, req.getDeviceId());
+		syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		// 2. 对用户行加锁，防止同一用户的并发推送互相干扰（特别是版本冲突检测）
 		userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
 				.eq(SysUser::getId, userId)
@@ -114,10 +113,7 @@ public class SyncServiceImpl implements SyncService {
 				}
 			}
 			// 计算服务端游标：取该用户在 beat_sync_change 表中的最大 ID，用于客户端下次拉取
-			BeatSyncChange lastChange = syncChangeMapper.selectOne(new LambdaQueryWrapper<BeatSyncChange>()
-					.eq(BeatSyncChange::getUserId, userId)
-					.orderByDesc(BeatSyncChange::getId)
-					.last("LIMIT 1"));
+			String serverCursor = syncWriteSupport.maxCursor(userId);
 			// 更新设备的最后同步时间，用于追踪设备活跃状态
 			// 注意：LambdaUpdateWrapper 不会自动填充 updatedAt，需手动设置
 			long now = System.currentTimeMillis();
@@ -125,7 +121,7 @@ public class SyncServiceImpl implements SyncService {
 			SyncPushResult result = new SyncPushResult();
 			result.setRequestId(req.getRequestId());
 			result.setResults(results);
-			result.setServerCursor(lastChange != null ? String.valueOf(lastChange.getId()) : "0");
+			result.setServerCursor(serverCursor);
 			result.setServerTime(System.currentTimeMillis());
 			return result;
 		});
@@ -229,13 +225,13 @@ public class SyncServiceImpl implements SyncService {
 						.eq(BeatWorkSegment::getUserId, userId)
 						.eq(BeatWorkSegment::getRecordId, change.getEntityId()));
 				// DELETE 操作的变更日志无需保存快照（payload = null）
-				saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
 				return accepted(change, newVersion, Resolution.NONE);
 			}
 			// E3：版本不匹配，拒绝删除并返回服务端当前状态
 			SyncPushItemResult result = accepted(change, current.getVersion(), Resolution.SERVER_KEPT);
 			result.setStatus(PushStatus.CONFLICT);
-			result.setServerPayload(snapshotOf(userId, current));
+			result.setServerPayload(syncWriteSupport.snapshotOf(userId, current));
 			return result;
 		}
 
@@ -267,13 +263,13 @@ public class SyncServiceImpl implements SyncService {
 			}
 			recordMapper.insert(record);
 			// 冲突副本的分段也需要换新 UUID，避免与原记录的分段冲突
-			List<BeatWorkSegment> segs = insertSegments(userId, uuid, dto.getSegments(), true);
+			List<BeatWorkSegment> segs = syncWriteSupport.insertSegments(userId, uuid, dto.getSegments(), true);
 			// 变更日志中记录新的 UUID 和冲突副本数据
-			saveChangeLog(userId, change, uuid, SyncOp.UPSERT, 1, deviceId, WorkRecordConverter.toDto(record, segs));
+			syncWriteSupport.saveChangeLog(userId, change, uuid, SyncOp.UPSERT, 1, deviceId, WorkRecordConverter.toDto(record, segs));
 			// 返回冲突结果，包含服务端当前记录和新创建的冲突副本
 			SyncPushItemResult result = accepted(change, current.getVersion(), Resolution.CONFLICT_COPY_CREATED);
 			result.setStatus(PushStatus.CONFLICT);
-			result.setServerPayload(snapshotOf(userId, current));  // 服务端的原记录
+			result.setServerPayload(syncWriteSupport.snapshotOf(userId, current));  // 服务端的原记录
 			result.setConflictCopy(objectMapper.valueToTree(WorkRecordConverter.toDto(record, segs)));  // 新建的副本
 			return result;
 		}
@@ -306,7 +302,7 @@ public class SyncServiceImpl implements SyncService {
 			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
 		}
 		// 预检2：分段 ID 是否合法且未被占用
-		checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
+		syncWriteSupport.checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
 
 		BeatWorkRecord record = BeanUtil.copyProperties(dto, BeatWorkRecord.class,
 				"updatedAt", "conflictOf", "version", "deleted");
@@ -331,9 +327,9 @@ public class SyncServiceImpl implements SyncService {
 			return rejected(change, ErrorCode.INVALID_PARAM, null);
 		}
 		// 插入分段，使用客户端提供的原始 ID
-		List<BeatWorkSegment> segs = insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
+		List<BeatWorkSegment> segs = syncWriteSupport.insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
 		// 记录变更日志，包含完整的新建记录快照
-		saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, WorkRecordConverter.toDto(record, segs));
+		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, WorkRecordConverter.toDto(record, segs));
 		return accepted(change, 1, Resolution.NONE);
 	}
 
@@ -357,7 +353,7 @@ public class SyncServiceImpl implements SyncService {
 	                                           WorkRecordDTO dto, BeatWorkRecord current,
 	                                           long now, Resolution resolution) {
 		// 预检分段 ID，必须在任何写库之前调用，防止分段 ID 冲突导致部分写入成功
-		checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
+		syncWriteSupport.checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
 
 		int newVersion = current.getVersion() + 1;
 		// 使用乐观锁更新记录，基于当前版本号进行条件更新
@@ -390,113 +386,17 @@ public class SyncServiceImpl implements SyncService {
 				.eq(BeatWorkSegment::getUserId, userId)
 				.eq(BeatWorkSegment::getRecordId, change.getEntityId()));
 		// 插入新分段，使用原始 ID（不生成新 UUID）
-		List<BeatWorkSegment> segs = insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
+		List<BeatWorkSegment> segs = syncWriteSupport.insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
 		// 重新查询记录以获取完整的更新后状态（此时版本已是 newVersion）
 		BeatWorkRecord record = recordMapper.selectOne(new LambdaQueryWrapper<BeatWorkRecord>()
 				.eq(BeatWorkRecord::getId, change.getEntityId())
 				.eq(BeatWorkRecord::getUserId, userId));
 		// 保存变更日志，记录完整的更新后快照
-		saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, WorkRecordConverter.toDto(record, segs));
+		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, WorkRecordConverter.toDto(record, segs));
 		return accepted(change, newVersion, resolution);
 	}
 
-	/**
-	 * 转换并插入工作分段，返回插入的实体列表用于生成快照。
-	 *
-	 * @param userId   用户 ID
-	 * @param recordId 记录 ID
-	 * @param segments 待插入的分段数据列表
-	 * @param newIds   是否为分段生成新 UUID（冲突副本场景需要为 true，避免 ID 冲突）
-	 * @return 已插入的分段实体列表
-	 */
-	private List<BeatWorkSegment> insertSegments(Long userId, String recordId,
-	                                             List<WorkSegmentDTO> segments, boolean newIds) {
-		List<BeatWorkSegment> segs = segments.stream().map(seg -> {
-			BeatWorkSegment s = toSegmentEntity(userId, recordId, seg);
-			// 冲突副本场景下需要为分段生成新 UUID，防止与原记录的分段 ID 冲突
-			if (newIds) {
-				s.setId(IdUtils.uuid());
-			}
-			return s;
-		}).toList();
-		for (BeatWorkSegment seg : segs) {
-			segmentMapper.insert(seg);
-		}
-		return segs;
-	}
-
-	/**
-	 * 将工作分段 DTO 转换为实体对象。
-	 * 分段 ID 使用客户端生成的 UUID（主键策略为 IdType.INPUT，不自动生成），
-	 * parts 字段由实体上的 JacksonTypeHandler 自动序列化为 JSON 存储。
-	 *
-	 * @param userId   用户 ID
-	 * @param recordId 所属记录 ID
-	 * @param seg      分段 DTO
-	 * @return 分段实体对象
-	 */
-	private BeatWorkSegment toSegmentEntity(Long userId, String recordId, WorkSegmentDTO seg) {
-		BeatWorkSegment s = new BeatWorkSegment();
-		s.setId(seg.getId());
-		s.setUserId(userId);
-		s.setRecordId(recordId);
-		s.setSegmentNo(seg.getSegmentNo());
-		s.setStartAt(seg.getStartAt());
-		s.setEndAt(seg.getEndAt());
-		s.setDurationMs(seg.getDurationMs());
-		s.setEarnCents(seg.getEarnCents());
-		s.setParts(seg.getParts());  // JacksonTypeHandler 自动转 JSON
-		return s;
-	}
-
-	/**
-	 * 分段 ID 预检：确保分段 ID 的合法性，防止 ID 冲突和重复。
-	 * 检查两个条件：
-	 * 1. 同一记录内分段 ID 不能重复
-	 * 2. 分段 ID 不能被其他用户或其他记录占用
-	 * 该方法必须在任何写库操作之前调用，校验不通过会抛出 ChangeRejectedException。
-	 *
-	 * @param userId   用户 ID
-	 * @param recordId 记录 ID
-	 * @param segments 待检查的分段列表
-	 * @throws ChangeRejectedException 当分段 ID 重复或已被占用时抛出
-	 */
-	private void checkSegmentIds(Long userId, String recordId, List<WorkSegmentDTO> segments) {
-		List<String> segIds = segments.stream().map(WorkSegmentDTO::getId).toList();
-		if (segIds.isEmpty()) {
-			return;
-		}
-		// 检查同一批次内是否有重复的分段 ID
-		if (segIds.stream().distinct().count() != segIds.size()) {
-			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
-		}
-		// 检查这些 ID 是否被其他用户或其他记录占用
-		Long conflict = segmentMapper.selectCount(new LambdaQueryWrapper<BeatWorkSegment>()
-				.in(BeatWorkSegment::getId, segIds)
-				.and(w -> w.ne(BeatWorkSegment::getUserId, userId)
-						.or().ne(BeatWorkSegment::getRecordId, recordId)));
-		if (conflict > 0) {
-			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
-		}
-	}
-
-	/**
-	 * 生成工作记录的完整快照，包含记录本身和所有关联分段。
-	 * 快照用于在冲突场景下向客户端返回服务端的当前状态。
-	 *
-	 * @param userId 用户 ID
-	 * @param record 工作记录实体
-	 * @return 包含记录和分段的 JSON 树节点
-	 */
-	private JsonNode snapshotOf(Long userId, BeatWorkRecord record) {
-		// 查询该记录的所有分段，按序号升序排列
-		List<BeatWorkSegment> segs = segmentMapper.selectList(new LambdaQueryWrapper<BeatWorkSegment>()
-				.eq(BeatWorkSegment::getUserId, userId)
-				.eq(BeatWorkSegment::getRecordId, record.getId())
-				.orderByAsc(BeatWorkSegment::getSegmentNo));
-		return objectMapper.valueToTree(WorkRecordConverter.toDto(record, segs));
-	}
-
+	// 分段写入 / 分段预检 / 工时记录快照已抽到 SyncWriteSupport
 
 	// 三、Push · 设置（SETTINGS）：F 新建 / G 直接更新 / H 字段级合并
 
@@ -520,18 +420,18 @@ public class SyncServiceImpl implements SyncService {
 		BeatUserSettings current = settingsMapper.selectById(userId);
 		// F：记录不存在，直接创建
 		if (current == null) {
-			BeatUserSettings created = buildSettings(dto);
+			BeatUserSettings created = syncWriteSupport.buildSettings(dto);
 			created.setUserId(userId);
 			created.setVersion(1);
 			created.setClientUpdatedAt(change.getClientUpdatedAt() != null ? change.getClientUpdatedAt() : now);
 			created.setOriginDeviceId(deviceId);
 			settingsMapper.insert(created);
-			saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, toSettingsDto(created));
+			syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, syncWriteSupport.toSettingsDto(created));
 			return accepted(change, 1, Resolution.NONE);
 		}
 		// G 整体接受；H 先做字段级合并，得到目标状态
 		boolean fastPath = change.getBaseVersion().equals(current.getVersion());
-		BeatUserSettings target = fastPath ? buildSettings(dto) : mergeSettings(current, dto, change);
+		BeatUserSettings target = fastPath ? syncWriteSupport.buildSettings(dto) : mergeSettings(current, dto, change);
 		int newVersion = current.getVersion() + 1;
 		// 为防止某些字段在客户端不传的时候为null导致服务器错误
 		if (target.getTimerReminderMinutes() == null) target.setTimerReminderMinutes(current.getTimerReminderMinutes());
@@ -560,8 +460,8 @@ public class SyncServiceImpl implements SyncService {
 			throw new IllegalStateException("更新用户设置失败 userId=" + userId);
 		}
 		// 用更新后的真实落库状态做变更日志快照，供其他设备 Pull 到合并结果
-		SettingsDTO snapshot = toSettingsDto(settingsMapper.selectById(userId));
-		saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, snapshot);
+		SettingsDTO snapshot = syncWriteSupport.toSettingsDto(settingsMapper.selectById(userId));
+		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, snapshot);
 		if (fastPath) {
 			return accepted(change, newVersion, Resolution.NONE);
 		}
@@ -672,47 +572,7 @@ public class SyncServiceImpl implements SyncService {
 				.set(BeatUserSettings::getFieldUpdatedAt, jsonOrNull(s.getFieldUpdatedAt()));
 	}
 
-	/**
-	 * 根据设置 DTO 构建设置实体。
-	 *
-	 * @param dto 设置数据
-	 * @return 设置实体
-	 */
-	private BeatUserSettings buildSettings(SettingsDTO dto) {
-		PayRule payRule = dto.getPayRule();
-		BeatUserSettings newSettings = new BeatUserSettings();
-		newSettings.setPayMode(payRule.getPayMode());
-		newSettings.setBaseRateCents(payRule.getBaseRateCents());
-		newSettings.setOvertimeThresholdMinutes(payRule.getOvertimeThresholdMinutes());
-		newSettings.setCustomRates(payRule.getCustomRates());
-		newSettings.setSwitches(dto.getSwitches());
-		newSettings.setTimerReminderMinutes(dto.getTimerReminderMinutes());
-		newSettings.setMotivationSource(dto.getMotivationSource());
-		newSettings.setCustomMotivations(dto.getCustomMotivations());
-		newSettings.setTheme(dto.getTheme());
-		newSettings.setOnboarded(dto.getOnboarded());
-		newSettings.setToolsOrder(dto.getToolsOrder());
-		newSettings.setToolsHidden(dto.getToolsHidden());
-		newSettings.setFieldUpdatedAt(dto.getFieldUpdatedAt());
-		return newSettings;
-	}
-
-	/**
-	 * 将设置实体转换为 SettingsDTO（用于变更日志快照和冲突响应）。
-	 * payRule 由 4 个独立列组装回一个整体。
-	 */
-	private SettingsDTO toSettingsDto(BeatUserSettings s) {
-		SettingsDTO dto = new SettingsDTO();
-		BeanUtil.copyProperties(s, dto);
-		PayRule rule = new PayRule();
-		rule.setPayMode(s.getPayMode());
-		rule.setBaseRateCents(s.getBaseRateCents());
-		rule.setOvertimeThresholdMinutes(s.getOvertimeThresholdMinutes());
-		rule.setCustomRates(s.getCustomRates());
-		dto.setPayRule(rule);
-		return dto;
-	}
-
+	// buildSettings / toSettingsDto 已抽到 SyncWriteSupport
 
 	/**
 	 * 根据已接受的同步变更创建推送结果，并填充变更标识、实体信息、状态、新版本号及冲突解决结果。
@@ -752,51 +612,7 @@ public class SyncServiceImpl implements SyncService {
 		return r;
 	}
 
-	/**
-	 * 保存变更日志到 beat_sync_change 表，用于客户端的增量拉取。
-	 * 日志包含变更的完整快照（UPSERT）或空快照（DELETE）。
-	 *
-	 * @param userId   用户 ID
-	 * @param change   同步变更对象
-	 * @param op       操作类型（UPSERT 或 DELETE）
-	 * @param version  变更后的版本号
-	 * @param deviceId 发起变更的设备 ID
-	 * @param snapshot 实体完整快照（WorkRecordDTO/SettingsDTO），DELETE 操作传 null
-	 */
-	private void saveChangeLog(Long userId, SyncChange change, SyncOp op, Integer version,
-	                           String deviceId, Object snapshot) {
-		saveChangeLog(userId, change, change.getEntityId(), op, version, deviceId, snapshot);
-	}
-
-	/**
-	 * 保存变更日志（支持自定义实体 ID，用于冲突副本场景）。
-	 *
-	 * @param userId   用户 ID
-	 * @param change   同步变更对象
-	 * @param entityId 实体 ID（可能是原 ID 或新生成的冲突副本 ID）
-	 * @param op       操作类型
-	 * @param version  版本号
-	 * @param deviceId 设备 ID
-	 * @param snapshot 实体快照
-	 */
-	private void saveChangeLog(Long userId, SyncChange change, String entityId, SyncOp op, Integer version,
-	                           String deviceId, Object snapshot) {
-		BeatSyncChange log = new BeatSyncChange();
-		log.setUserId(userId);
-		log.setEntityType(change.getEntityType());
-		log.setEntityId(entityId);
-		log.setOp(op);
-		log.setVersion(version);
-		log.setOriginDeviceId(deviceId);
-		try {
-			// 序列化失败属于服务端异常，直接抛 IllegalStateException 让整条 push 回滚
-			log.setPayload(snapshot != null ? objectMapper.writeValueAsString(snapshot) : null);
-		} catch (JsonProcessingException e) {
-			throw new IllegalStateException("变更日志序列化失败 changeId=" + change.getChangeId(), e);
-		}
-		syncChangeMapper.insert(log);
-	}
-
+	// saveChangeLog（两个重载）已抽到 SyncWriteSupport
 	/**
 	 * 保存变更级幂等记录，用于防止同一变更被重复执行。
 	 * 记录包含变更 ID、处理结果和过期时间，客户端重试时可直接返回缓存的结果。
@@ -834,7 +650,7 @@ public class SyncServiceImpl implements SyncService {
 	 */
 	@Override
 	public SyncPullResult pull(Long userId, String cursor, Integer limit, String deviceId) {
-		chkDevice(userId, deviceId);
+		syncWriteSupport.chkDevice(userId, deviceId);
 		int maxLimit = bizProps.getSync().getPullMaxLimit();
 		int pageLimit = limit == null
 				? bizProps.getSync().getPullDefaultLimit()
@@ -946,45 +762,12 @@ public class SyncServiceImpl implements SyncService {
 	@Override
 	public SyncStatusVO status(Long userId, String deviceId) {
 		// 校验设备，同时拿到设备记录（用于 lastSyncAt）
-		SysUserDevice device = chkDevice(userId, deviceId);
+		SysUserDevice device = syncWriteSupport.chkDevice(userId, deviceId);
 		// 服务端游标：该用户 beat_sync_change 的最大 id，没有任何日志时为 "0"
-		BeatSyncChange lastChange = syncChangeMapper.selectOne(new LambdaQueryWrapper<BeatSyncChange>()
-				.eq(BeatSyncChange::getUserId, userId)
-				.orderByDesc(BeatSyncChange::getId)
-				.last("LIMIT 1"));
-		String serverCursor = lastChange != null ? String.valueOf(lastChange.getId()) : "0";
+		String serverCursor = syncWriteSupport.maxCursor(userId);
 		// 设备只有一个 last_sync_at 字段，push / pull 共用；从未同步过时为 null
 		Long lastSyncAt = device.getLastSyncAt();
-		// ---- 各实体数量（带软删除标记的表只统计 deleted=0）----
-		Integer settingsCount = settingsMapper.selectCount(new LambdaQueryWrapper<BeatUserSettings>()
-				.eq(BeatUserSettings::getUserId, userId)).intValue();
-		Integer payrollCount = payrollMapper.selectCount(new LambdaQueryWrapper<BeatPayroll>()
-				.eq(BeatPayroll::getDeleted, 0)
-				.eq(BeatPayroll::getUserId, userId)).intValue();
-		Integer notificationCount = notificationMapper.selectCount(new LambdaQueryWrapper<BeatNotification>()
-				.eq(BeatNotification::getDeleted, 0)
-				.eq(BeatNotification::getUserId, userId)).intValue();
-		Integer segmentCount = segmentMapper.selectCount(new LambdaQueryWrapper<BeatWorkSegment>()
-				.eq(BeatWorkSegment::getUserId, userId)).intValue();
-		Integer goalCount = goalMapper.selectCount(new LambdaQueryWrapper<BeatGoal>()
-				.eq(BeatGoal::getUserId, userId)
-				.eq(BeatGoal::getDeleted, 0)).intValue();
-		Integer recordCount = recordMapper.selectCount(new LambdaQueryWrapper<BeatWorkRecord>()
-				.eq(BeatWorkRecord::getUserId, userId)
-				.eq(BeatWorkRecord::getDeleted, 0)
-		).intValue();
-		Integer scheduleCount = scheduleMapper.selectCount(new LambdaQueryWrapper<BeatSchedule>()
-				.eq(BeatSchedule::getUserId, userId)
-				.eq(BeatSchedule::getDeleted, 0)
-		).intValue();
-		EntityCounts entityCounts = new EntityCounts();
-		entityCounts.setGoals(goalCount);
-		entityCounts.setSettings(settingsCount);
-		entityCounts.setNotifications(notificationCount);
-		entityCounts.setPayrolls(payrollCount);
-		entityCounts.setSegments(segmentCount);
-		entityCounts.setWorkRecords(recordCount);
-		entityCounts.setSchedules(scheduleCount);
+		EntityCounts entityCounts = syncWriteSupport.countEntities(userId);
 		// 是否有进行中的计时（RUNNING / PAUSED）
 		Long timerCount = timerSessionMapper.selectCount(new LambdaQueryWrapper<BeatTimerSession>()
 				.eq(BeatTimerSession::getUserId, userId)
@@ -1076,7 +859,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param user 用户实体
 	 * @return 授权状态视图对象
 	 */
-	private SyncConsentVO toVo(SysUser user) {
+	public SyncConsentVO toVo(SysUser user) {
 		String current = bizProps.getConsent().getCurrentPolicyVersion();
 		SyncConsentVO vo = new SyncConsentVO();
 		// 授权有效的条件：有授权时间且政策版本匹配当前版本
@@ -1157,9 +940,9 @@ public class SyncServiceImpl implements SyncService {
 				// 显式用预检过的 entityId 作主键，防止 dto 里携带的 id 与归属预检用的 id 不一致
 				goal.setId(goalId);
 				goal.setUserId(userId);
-				fillSyncMeta(goal, change.getClientUpdatedAt(), deviceId, now);
+				syncWriteSupport.fillSyncMeta(goal, change.getClientUpdatedAt(), deviceId, now);
 				goalMapper.insert(goal);
-				saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, toGoalDto(reload(userId, goalId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, syncWriteSupport.toGoalDto(syncWriteSupport.reload(userId, goalId)));
 				yield accepted(change, 1, Resolution.NONE);
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
@@ -1186,7 +969,7 @@ public class SyncServiceImpl implements SyncService {
 					throw new IllegalStateException("更新目标失败 entityId=" + goalId);
 				}
 				// 快照取写入后的行，保证版本、updatedAt 是服务端的值
-				saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, toGoalDto(reload(userId, goalId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId, syncWriteSupport.toGoalDto(syncWriteSupport.reload(userId, goalId)));
 				yield accepted(change, newVersion, Resolution.NONE);
 			}
 			// 软删除（通用墓碑写入）
@@ -1195,36 +978,11 @@ public class SyncServiceImpl implements SyncService {
 			// 无事可做（行不存在或已是墓碑）：返回当前版本，没有行则为 0
 			case NOOP -> accepted(change, current == null ? 0 : current.getVersion(), Resolution.NONE);
 			// 保留服务端：不写库、不写日志，返回服务端当前行的快照
-			case KEEP_SERVER -> keepServerResult(change, current, "目标", toGoalDto(current));
+			case KEEP_SERVER -> keepServerResult(change, current, "目标", syncWriteSupport.toGoalDto(current));
 		};
 	}
 
-	/**
-	 * 重新读一遍当前行（用于生成写入后的快照）。
-	 */
-	private BeatGoal reload(Long userId, String goalId) {
-		return goalMapper.selectOne(new LambdaQueryWrapper<BeatGoal>()
-				.eq(BeatGoal::getUserId, userId)
-				.eq(BeatGoal::getId, goalId));
-	}
-
-	/**
-	 * 目标实体转 GoalDTO（用于变更日志快照和 serverPayload）。
-	 */
-	private GoalDTO toGoalDto(BeatGoal g) {
-		GoalDTO d = new GoalDTO();
-		d.setId(g.getId());
-		d.setVersion(g.getVersion());
-		d.setUpdatedAt(g.getUpdatedAt());
-		d.setDeleted(Boolean.TRUE.equals(g.getDeleted()));
-		d.setName(g.getName());
-		d.setTargetAmountCents(g.getTargetAmountCents());
-		d.setTargetDate(g.getTargetDate());
-		d.setRewardText(g.getRewardText());
-		d.setAchievedAt(g.getAchievedAt());
-		return d;
-	}
-
+	// reload / toGoalDto 已抽到 SyncWriteSupport
 
 	// 四、Push · 较新者生效实体（目标/排班/台账/通知）的公共实现
 	// 四类实体共用 decide 决策，落库骨架也一致，仅业务字段映射不同；
@@ -1261,24 +1019,7 @@ public class SyncServiceImpl implements SyncService {
 		}
 	}
 
-	/**
-	 * 为新建实体统一填充同步元数据：version=1、非墓碑、客户端修改时间、来源设备、服务端创建/更新时间。
-	 * 四类 LWW 实体的 INSERT 分支共用。
-	 *
-	 * @param entity          待填充的新实体
-	 * @param clientUpdatedAt 客户端修改时间
-	 * @param deviceId        来源设备 ID
-	 * @param now             服务端当前时间戳
-	 */
-	private void fillSyncMeta(SyncEntity entity, Long clientUpdatedAt, String deviceId, long now) {
-		entity.setVersion(1);
-		entity.setDeleted(false);
-		entity.setClientUpdatedAt(clientUpdatedAt);
-		entity.setOriginDeviceId(deviceId);
-		entity.setCreatedAt(now);
-		entity.setUpdatedAt(now);
-	}
-
+	// fillSyncMeta 已抽到 SyncWriteSupport
 	/**
 	 * KEEP_SERVER：不写库、不写日志，返回 CONFLICT + 服务端当前行的快照（客户端据此覆盖本地）。
 	 *
@@ -1336,7 +1077,7 @@ public class SyncServiceImpl implements SyncService {
 			throw new IllegalStateException("删除" + label + "失败 entityId=" + change.getEntityId());
 		}
 		// DELETE 日志不带快照
-		saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
+		syncWriteSupport.saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
 		return accepted(change, newVersion, Resolution.NONE);
 	}
 
@@ -1375,7 +1116,7 @@ public class SyncServiceImpl implements SyncService {
 				schedule.setUserId(userId);
 				schedule.setScheduleDate(scheduleDate);
 				schedule.setShift(dto.getShift());
-				fillSyncMeta(schedule, change.getClientUpdatedAt(), deviceId, now);
+				syncWriteSupport.fillSyncMeta(schedule, change.getClientUpdatedAt(), deviceId, now);
 				try {
 					scheduleMapper.insert(schedule);
 				} catch (DuplicateKeyException e) {
@@ -1383,8 +1124,8 @@ public class SyncServiceImpl implements SyncService {
 					yield rejected(change, ErrorCode.INVALID_PARAM, "实体 id 不可用");
 				}
 				// 变更日志的 entity_id 是日期字符串（saveChangeLog 取 change.getEntityId()）
-				saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
-						toScheduleDto(reloadSchedule(userId, scheduleDate)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
+						syncWriteSupport.toScheduleDto(syncWriteSupport.reloadSchedule(userId, scheduleDate)));
 				yield accepted(change, 1, Resolution.NONE);
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
@@ -1406,8 +1147,8 @@ public class SyncServiceImpl implements SyncService {
 					throw new IllegalStateException("更新排班失败 entityId=" + change.getEntityId());
 				}
 				// 快照取写入后的行，保证版本、updatedAt 是服务端的值
-				saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
-						toScheduleDto(reloadSchedule(userId, scheduleDate)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
+						syncWriteSupport.toScheduleDto(syncWriteSupport.reloadSchedule(userId, scheduleDate)));
 				yield accepted(change, newVersion, Resolution.NONE);
 			}
 			// 软删除（通用墓碑写入；排班自然键列是 schedule_date）
@@ -1416,33 +1157,11 @@ public class SyncServiceImpl implements SyncService {
 			// 无事可做（行不存在或已是墓碑）：返回当前版本，没有行则为 0
 			case NOOP -> accepted(change, current == null ? 0 : current.getVersion(), Resolution.NONE);
 			// 保留服务端：不写库、不写日志，返回服务端当前行的快照
-			case KEEP_SERVER -> keepServerResult(change, current, "排班", toScheduleDto(current));
+			case KEEP_SERVER -> keepServerResult(change, current, "排班", syncWriteSupport.toScheduleDto(current));
 		};
 	}
 
-	/**
-	 * 重新读一遍排班当前行（用于生成写入后的快照）。
-	 */
-	private BeatSchedule reloadSchedule(Long userId, LocalDate scheduleDate) {
-		return scheduleMapper.selectOne(new LambdaQueryWrapper<BeatSchedule>()
-				.eq(BeatSchedule::getUserId, userId)
-				.eq(BeatSchedule::getScheduleDate, scheduleDate));
-	}
-
-	/**
-	 * 排班实体转 ScheduleDTO（用于变更日志快照和 serverPayload）；同步实体 ID = 日期字符串。
-	 */
-	private ScheduleDTO toScheduleDto(BeatSchedule s) {
-		ScheduleDTO d = new ScheduleDTO();
-		d.setId(s.getScheduleDate().toString());
-		d.setVersion(s.getVersion());
-		d.setUpdatedAt(s.getUpdatedAt());
-		d.setDeleted(Boolean.TRUE.equals(s.getDeleted()));
-		d.setDate(s.getScheduleDate());
-		d.setShift(s.getShift());
-		return d;
-	}
-
+	// reloadSchedule / toScheduleDto 已抽到 SyncWriteSupport
 	/**
 	 * 薪资台账（PAYROLL）的 Push 落库：与目标完全同构（UUID 主键 + 较新者生效）。
 	 * 注意：received 列 NOT NULL，客户端缺省时按 false 落库。
@@ -1475,7 +1194,7 @@ public class SyncServiceImpl implements SyncService {
 				}
 				BeatPayroll beatPayroll = queryRepeatPayroll(userId,dto, payrollId);
 				if (beatPayroll != null) {
-					yield keepServerResult(change, beatPayroll, "台账", toPayrollDto(beatPayroll));
+					yield keepServerResult(change, beatPayroll, "台账", syncWriteSupport.toPayrollDto(beatPayroll));
 				}
 				BeatPayroll payroll = new BeatPayroll();
 				payroll.setId(payrollId);
@@ -1487,10 +1206,10 @@ public class SyncServiceImpl implements SyncService {
 				// received 列 NOT NULL，客户端缺省按未到账处理
 				payroll.setReceived(Boolean.TRUE.equals(dto.getReceived()));
 				payroll.setNote(dto.getNote());
-				fillSyncMeta(payroll, change.getClientUpdatedAt(), deviceId, now);
+				syncWriteSupport.fillSyncMeta(payroll, change.getClientUpdatedAt(), deviceId, now);
 				payrollMapper.insert(payroll);
-				saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
-						toPayrollDto(reloadPayroll(userId, payrollId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
+						syncWriteSupport.toPayrollDto(syncWriteSupport.reloadPayroll(userId, payrollId)));
 				yield accepted(change, 1, Resolution.NONE);
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
@@ -1500,7 +1219,7 @@ public class SyncServiceImpl implements SyncService {
 				if (!dto.getPayMonth().equals(current.getPayMonth())) {
 					BeatPayroll beatPayroll = queryRepeatPayroll(userId, dto, payrollId);
 					if (beatPayroll != null) {
-						yield keepServerResult(change, beatPayroll, "台账", toPayrollDto(beatPayroll));
+						yield keepServerResult(change, beatPayroll, "台账", syncWriteSupport.toPayrollDto(beatPayroll));
 					}
 				}
 				int newVersion = current.getVersion() + 1;
@@ -1525,8 +1244,8 @@ public class SyncServiceImpl implements SyncService {
 					throw new IllegalStateException("更新台账失败 entityId=" + payrollId);
 				}
 				// 快照取写入后的行，保证版本、updatedAt 是服务端的值
-				saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
-						toPayrollDto(reloadPayroll(userId, payrollId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
+						syncWriteSupport.toPayrollDto(syncWriteSupport.reloadPayroll(userId, payrollId)));
 				yield accepted(change, newVersion, Resolution.NONE);
 			}
 			// 软删除（通用墓碑写入）
@@ -1535,37 +1254,11 @@ public class SyncServiceImpl implements SyncService {
 			// 无事可做（行不存在或已是墓碑）：返回当前版本，没有行则为 0
 			case NOOP -> accepted(change, current == null ? 0 : current.getVersion(), Resolution.NONE);
 			// 保留服务端：不写库、不写日志，返回服务端当前行的快照
-			case KEEP_SERVER -> keepServerResult(change, current, "台账", toPayrollDto(current));
+			case KEEP_SERVER -> keepServerResult(change, current, "台账", syncWriteSupport.toPayrollDto(current));
 		};
 	}
 
-	/**
-	 * 重新读一遍台账当前行（用于生成写入后的快照）。
-	 */
-	private BeatPayroll reloadPayroll(Long userId, String payrollId) {
-		return payrollMapper.selectOne(new LambdaQueryWrapper<BeatPayroll>()
-				.eq(BeatPayroll::getUserId, userId)
-				.eq(BeatPayroll::getId, payrollId));
-	}
-
-	/**
-	 * 台账实体转 PayrollDTO（用于变更日志快照和 serverPayload）。
-	 */
-	private PayrollDTO toPayrollDto(BeatPayroll p) {
-		PayrollDTO d = new PayrollDTO();
-		d.setId(p.getId());
-		d.setVersion(p.getVersion());
-		d.setUpdatedAt(p.getUpdatedAt());
-		d.setDeleted(Boolean.TRUE.equals(p.getDeleted()));
-		d.setPayMonth(p.getPayMonth());
-		d.setPayDate(p.getPayDate());
-		d.setGrossCents(p.getGrossCents());
-		d.setNetCents(p.getNetCents());
-		d.setReceived(Boolean.TRUE.equals(p.getReceived()));
-		d.setNote(p.getNote());
-		return d;
-	}
-
+	// reloadPayroll / toPayrollDto 已抽到 SyncWriteSupport
 	private BeatPayroll queryRepeatPayroll(Long userId, PayrollDTO dto, String payrollId) {
 		return payrollMapper.selectOne(new LambdaQueryWrapper<BeatPayroll>()
 				.eq(BeatPayroll::getUserId, userId)
@@ -1610,7 +1303,7 @@ public class SyncServiceImpl implements SyncService {
 			if (dto.getType() == NotificationType.GOAL_ACHIEVED && dto.getGoalId() != null) {
 				BeatNotification dup = queryRepeatGoalAchievedNotification(userId, dto.getGoalId(), notificationId);
 				if (dup != null) {
-					yield keepServerResult(change, dup, "通知", toNotificationDto(dup));
+					yield keepServerResult(change, dup, "通知", syncWriteSupport.toNotificationDto(dup));
 				}
 			}
 			BeatNotification notification = new BeatNotification();
@@ -1624,10 +1317,10 @@ public class SyncServiceImpl implements SyncService {
 				notification.setOccurredAt(dto.getCreatedAt());
 				// is_read 列 NOT NULL，客户端缺省按未读处理
 				notification.setIsRead(Boolean.TRUE.equals(dto.getRead()));
-				fillSyncMeta(notification, change.getClientUpdatedAt(), deviceId, now);
+				syncWriteSupport.fillSyncMeta(notification, change.getClientUpdatedAt(), deviceId, now);
 				notificationMapper.insert(notification);
-				saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
-						toNotificationDto(reloadNotification(userId, notificationId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
+						syncWriteSupport.toNotificationDto(syncWriteSupport.reloadNotification(userId, notificationId)));
 				yield accepted(change, 1, Resolution.NONE);
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
@@ -1639,7 +1332,7 @@ public class SyncServiceImpl implements SyncService {
 						&& (!dto.getGoalId().equals(current.getGoalId()) || dto.getType() != current.getType())) {
 					BeatNotification dup = queryRepeatGoalAchievedNotification(userId, dto.getGoalId(), notificationId);
 					if (dup != null) {
-						yield keepServerResult(change, dup, "通知", toNotificationDto(dup));
+						yield keepServerResult(change, dup, "通知", syncWriteSupport.toNotificationDto(dup));
 					}
 				}
 				int newVersion = current.getVersion() + 1;
@@ -1664,8 +1357,8 @@ public class SyncServiceImpl implements SyncService {
 					throw new IllegalStateException("更新通知失败 entityId=" + notificationId);
 				}
 				// 快照取写入后的行，保证版本、updatedAt 是服务端的值
-				saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
-						toNotificationDto(reloadNotification(userId, notificationId)));
+				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, newVersion, deviceId,
+						syncWriteSupport.toNotificationDto(syncWriteSupport.reloadNotification(userId, notificationId)));
 				yield accepted(change, newVersion, Resolution.NONE);
 			}
 			// 软删除（通用墓碑写入）
@@ -1674,19 +1367,11 @@ public class SyncServiceImpl implements SyncService {
 			// 无事可做（行不存在或已是墓碑）：返回当前版本，没有行则为 0
 			case NOOP -> accepted(change, current == null ? 0 : current.getVersion(), Resolution.NONE);
 			// 保留服务端：不写库、不写日志，返回服务端当前行的快照
-			case KEEP_SERVER -> keepServerResult(change, current, "通知", toNotificationDto(current));
+			case KEEP_SERVER -> keepServerResult(change, current, "通知", syncWriteSupport.toNotificationDto(current));
 		};
 	}
 
-	/**
-	 * 重新读一遍通知当前行（用于生成写入后的快照）。
-	 */
-	private BeatNotification reloadNotification(Long userId, String notificationId) {
-		return notificationMapper.selectOne(new LambdaQueryWrapper<BeatNotification>()
-				.eq(BeatNotification::getUserId, userId)
-				.eq(BeatNotification::getId, notificationId));
-	}
-
+	// reloadNotification 已抽到 SyncWriteSupport
 	/**
 	 * GOAL_ACHIEVED 去重查询：同用户、同 goal_id、同类型、未删除，且排除当前这条通知。
 	 *
@@ -1701,45 +1386,11 @@ public class SyncServiceImpl implements SyncService {
 				.ne(BeatNotification::getId, notificationId));
 	}
 
-	/**
-	 * 通知实体转 NotificationDTO（用于变更日志快照和 serverPayload）；实体的 isRead/occurredAt 对应 DTO 的 read/createdAt。
-	 */
-	private NotificationDTO toNotificationDto(BeatNotification n) {
-		NotificationDTO d = new NotificationDTO();
-		d.setId(n.getId());
-		d.setVersion(n.getVersion());
-		d.setUpdatedAt(n.getUpdatedAt());
-		d.setDeleted(Boolean.TRUE.equals(n.getDeleted()));
-		d.setType(n.getType());
-		d.setTitle(n.getTitle());
-		d.setContent(n.getContent());
-		d.setGoalId(n.getGoalId());
-		d.setRead(Boolean.TRUE.equals(n.getIsRead()));
-		d.setCreatedAt(n.getOccurredAt());
-		return d;
-	}
-
+	// toNotificationDto 已抽到 SyncWriteSupport
 
 	// 通用工具方法
 
-	/**
-	 * 校验设备已绑定到当前用户，并返回设备记录。
-	 *
-	 * @param userId   用户 ID
-	 * @param deviceId 设备 ID
-	 * @return 设备实体
-	 * @throws BizException 设备不属于该用户时抛出 FORBIDDEN
-	 */
-	private SysUserDevice chkDevice(Long userId, String deviceId) {
-		SysUserDevice userDevice = deviceMapper.selectOne(new LambdaQueryWrapper<SysUserDevice>()
-				.eq(SysUserDevice::getUserId, userId)
-				.eq(SysUserDevice::getDeviceId, deviceId));
-		if (userDevice == null) {
-			throw new BizException(ErrorCode.FORBIDDEN);
-		}
-		return userDevice;
-	}
-
+	// chkDevice 已抽到 SyncWriteSupport（云同步与数据迁移共用）
 	/**
 	 * 更新设备的最后同步时间（push / pull 成功后调用）。
 	 * Wrapper 更新不会自动填充 updatedAt，需手动设置。
