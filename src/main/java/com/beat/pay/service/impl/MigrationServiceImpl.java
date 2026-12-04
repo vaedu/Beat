@@ -155,6 +155,7 @@ public class MigrationServiceImpl implements MigrationService {
 	}
 
 	@Override
+	@Transactional(rollbackFor = Exception.class)
 	public MigrationBatchResult submitBatch(Long userId, String idemKey, String migrationId,
 	                                        MigrationBatchRequest req) {
 		long now = System.currentTimeMillis();
