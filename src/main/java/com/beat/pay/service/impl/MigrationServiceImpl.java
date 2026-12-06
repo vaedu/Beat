@@ -36,7 +36,6 @@ import java.util.Objects;
 public class MigrationServiceImpl implements MigrationService {
 	private BeatMigrationTaskMapper migrationTaskMapper;
 	private SyncPayloadValidator payloadValidator;
-	private SysUserMapper userMapper;
 	private final IdempotencyHelper idempotencyHelper;
 	private final BizProperties bizProps;
 	private final SyncWriteSupport syncWriteSupport;
@@ -53,7 +52,7 @@ public class MigrationServiceImpl implements MigrationService {
 		// 1. 校验设备是否已绑定到当前用户，未绑定则拒绝
 		syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		// 2. 对用户行加锁，防止同一用户的并发互相干扰（特别是版本冲突检测）
-		lockUser(userId);
+		syncWriteSupport.lockUser(userId);
 		long now = System.currentTimeMillis();
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, MigrationTaskVO.class, () -> {
 			BeatMigrationTask migrationTask = findTask(userId, req.getMigrationId());
@@ -101,12 +100,6 @@ public class MigrationServiceImpl implements MigrationService {
 			);
 			return BeanUtil.copyProperties(task, MigrationTaskVO.class);
 		});
-	}
-
-	private void lockUser(Long userId) {
-		userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-				.eq(SysUser::getId, userId)
-				.last("FOR UPDATE"));
 	}
 
 	private BeatMigrationTask findTask(Long userId, String migrationId) {
@@ -159,7 +152,7 @@ public class MigrationServiceImpl implements MigrationService {
 	public MigrationBatchResult submitBatch(Long userId, String idemKey, String migrationId,
 	                                        MigrationBatchRequest req) {
 		long now = System.currentTimeMillis();
-		lockUser(userId);
+		syncWriteSupport.lockUser(userId);
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, MigrationBatchResult.class, () -> {
 			BeatMigrationTask task = findTask(userId, migrationId);
 			if (task == null || task.getExpiresAt() <= now) {
@@ -493,7 +486,7 @@ public class MigrationServiceImpl implements MigrationService {
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public MigrationCommitResult commit(Long userId, String idemKey, String migrationId, MigrationCommitRequest req) {
-		lockUser(userId);
+		syncWriteSupport.lockUser(userId);
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, MigrationCommitResult.class,
 				() -> {
 			BeatMigrationTask task = findTask(userId, migrationId);
@@ -581,8 +574,8 @@ public class MigrationServiceImpl implements MigrationService {
 
 	private static class BatchStats {
 		int accepted, deduplicated, conflictCopies;
-		List<RejectedItem> rejected = new ArrayList<>();
-		EntityCounts received = emptyCounts();   // 本批各类型收到的条数（含去重、冲突副本）
+		final List<RejectedItem> rejected = new ArrayList<>();
+		final EntityCounts received = emptyCounts();   // 本批各类型收到的条数（含去重、冲突副本）
 		long durationMs, earnCents;              // 本批工时记录的游客总和
 	}
 

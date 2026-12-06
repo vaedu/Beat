@@ -6,24 +6,12 @@ import com.beat.pay.common.BizException;
 import com.beat.pay.common.ChangeRejectedException;
 import com.beat.pay.common.ErrorCode;
 import com.beat.pay.converter.WorkRecordConverter;
-import com.beat.pay.dto.record.GoalDTO;
-import com.beat.pay.dto.record.NotificationDTO;
-import com.beat.pay.dto.record.PayrollDTO;
-import com.beat.pay.dto.record.ScheduleDTO;
-import com.beat.pay.dto.record.SettingsDTO;
-import com.beat.pay.dto.record.WorkSegmentDTO;
+import com.beat.pay.dto.record.*;
 import com.beat.pay.dto.sync.SyncChange;
 import com.beat.pay.entity.*;
 import com.beat.pay.enums.SyncOp;
-import com.beat.pay.mapper.BeatGoalMapper;
-import com.beat.pay.mapper.BeatNotificationMapper;
-import com.beat.pay.mapper.BeatPayrollMapper;
-import com.beat.pay.mapper.BeatScheduleMapper;
-import com.beat.pay.mapper.BeatSyncChangeMapper;
-import com.beat.pay.mapper.BeatUserSettingsMapper;
-import com.beat.pay.mapper.BeatWorkRecordMapper;
-import com.beat.pay.mapper.BeatWorkSegmentMapper;
-import com.beat.pay.mapper.SysUserDeviceMapper;
+import com.beat.pay.enums.WorkSource;
+import com.beat.pay.mapper.*;
 import com.beat.pay.model.EntityCounts;
 import com.beat.pay.model.PayRule;
 import com.beat.pay.util.IdUtils;
@@ -31,6 +19,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -56,7 +45,7 @@ public class SyncWriteSupport {
 	private final BeatNotificationMapper notificationMapper;
 	private final SysUserDeviceMapper deviceMapper;
 	private final ObjectMapper objectMapper;
-
+	private final SysUserMapper userMapper;
 	/**
 	 * 为新建实体统一填充同步元数据：version=1、非墓碑、客户端修改时间、来源设备、服务端创建/更新时间。
 	 *
@@ -423,5 +412,58 @@ public class SyncWriteSupport {
 				.last("LIMIT 1"));
 		return last != null ? String.valueOf(last.getId()) : "0";
 	}
+	public void lockUser(Long userId) {
+		userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+				.eq(SysUser::getId, userId)
+				.last("FOR UPDATE"));
+	}
+	/**
+	 * 根据同步变更创建工作记录，并写入对应的工作分段与变更日志。
+	 * 在创建前会校验记录 ID 是否已被其他用户占用，以及分段 ID 是否合法。
+	 * 创建成功后返回接受结果；如果并发插入导致主键冲突，则返回拒绝结果。
+	 *
+	 * @param userId   当前用户 ID
+	 * @param deviceId 发起同步的设备 ID
+	 * @param change   客户端提交的同步变更信息
+	 * @param dto      待创建的工作记录数据
+	 * @return 同步推送处理结果，包含接受、拒绝及版本等信息
+	 */
+	public WorkRecordDTO insertWorkRecord(Long userId, String deviceId, SyncChange change,
+	                                      WorkRecordDTO dto, WorkSource forcedSource) {
+		// 预检1：记录 id 是否被其他用户占用
+		Long other = recordMapper.selectCount(new LambdaQueryWrapper<BeatWorkRecord>()
+				.ne(BeatWorkRecord::getUserId, userId)
+				.eq(BeatWorkRecord::getId, change.getEntityId()));
+		if (other > 0) {
+			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
+		}
+		// 预检2：分段 id
+		checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
+
+		BeatWorkRecord record = BeanUtil.copyProperties(dto, BeatWorkRecord.class,
+				"updatedAt", "conflictOf", "version", "deleted");
+		record.setId(change.getEntityId());
+		record.setUserId(userId);
+		record.setVersion(1);
+		record.setDeleted(false);
+		record.setClientUpdatedAt(change.getClientUpdatedAt());
+		record.setOriginDeviceId(deviceId);
+		if (record.getCrossDay() == null) record.setCrossDay(false);
+		if (forcedSource != null) {                       // 改动 1：可强制来源
+			record.setSource(forcedSource);
+		} else if (record.getSource() == null) {
+			record.setSource(WorkSource.TIMER);
+		}
+		try {
+			recordMapper.insert(record);
+		} catch (DuplicateKeyException e) {               // 改动 2：不再返回 rejected，改抛异常
+			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
+		}
+		List<BeatWorkSegment> segs = insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
+		WorkRecordDTO snapshot = WorkRecordConverter.toDto(record, segs);
+		saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, snapshot);
+		return snapshot;                                  // 改动 3：返回快照 DTO
+	}
+
 
 }

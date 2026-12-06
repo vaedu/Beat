@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Service
 @Slf4j
@@ -164,9 +165,8 @@ public class SyncServiceImpl implements SyncService {
 			case SCHEDULE -> applySchedule(userId, deviceId, change, (ScheduleDTO) parsed, now);
 			case PAYROLL -> applyPayroll(userId, deviceId, change, (PayrollDTO) parsed, now);
 			case NOTIFICATION -> applyNotification(userId, deviceId, change, (NotificationDTO) parsed, now);
-//			default -> rejected(change, ErrorCode.INVALID_PARAM, "暂不支持的实体类型");
 		};
-		// 保存变更级幂等记录，仅记录成功处理的变更（ACCEPTED 或 CONFLICT）
+		// 保存变更级幂等记录，仅记录成功处理的变更（accepted 或 CONFLICT）
 		// REJECTED 的不保存幂等，因为客户端可能修复后重试；DUPLICATE 已提前返回
 		if (result != null && result.getStatus() != PushStatus.REJECTED) {
 			saveReceipt(userId, change.getChangeId(), result, now);
@@ -237,7 +237,7 @@ public class SyncServiceImpl implements SyncService {
 
 		// A：记录不存在，创建新记录
 		if (current == null) {
-			return createRecord(userId, deviceId, change, dto);
+			return createRecord(userId, deviceId, change, dto, null);
 		}
 
 		// B/C/D：记录已存在，判断是墓碑恢复还是正常更新
@@ -283,56 +283,61 @@ public class SyncServiceImpl implements SyncService {
 
 	/**
 	 * 根据同步变更创建工作记录，并写入对应的工作分段与变更日志。
-	 * 在创建前会校验记录 ID 是否已被其他用户占用，以及分段 ID 是否合法。
-	 * 创建成功后返回接受结果；如果并发插入导致主键冲突，则返回拒绝结果。
+	 * <p>
+	 * 预检（记录 ID 占用 / 分段 ID 合法性）、实体组装、插入与变更日志等公共落库流程
+	 * 统一收口在 {@link SyncWriteSupport#insertWorkRecord}，本方法只负责把成功结果包装为推送结果；
+	 * 记录 ID 被占用、并发主键冲突等失败场景由其抛出 ChangeRejectedException，
+	 * 经 push() 统一转为 REJECTED 单条结果（与原先在此处返回 rejected 的最终效果一致）。
 	 *
-	 * @param userId   当前用户 ID
-	 * @param deviceId 发起同步的设备 ID
-	 * @param change   客户端提交的同步变更信息
-	 * @param dto      待创建的工作记录数据
-	 * @return 同步推送处理结果，包含接受、拒绝及版本等信息
+	 * @param userId       当前用户 ID
+	 * @param deviceId     发起同步的设备 ID
+	 * @param change       客户端提交的同步变更信息
+	 * @param dto          待创建的工作记录数据
+	 * @param forcedSource 强制指定的记录来源；null 时沿用 DTO 中的来源（缺省 TIMER）
+	 * @return 新建成功的结果（accepted，版本 1）
 	 */
-	private SyncPushItemResult createRecord(Long userId, String deviceId, SyncChange change,
-	                                        WorkRecordDTO dto) {
-		// 预检1：记录 ID 是否被其他用户占用（记录主键是全局唯一的 UUID）
-		Long other = recordMapper.selectCount(new LambdaQueryWrapper<BeatWorkRecord>()
-				.ne(BeatWorkRecord::getUserId, userId)
-				.eq(BeatWorkRecord::getId, change.getEntityId()));
-		if (other > 0) {
-			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
-		}
-		// 预检2：分段 ID 是否合法且未被占用
-		syncWriteSupport.checkSegmentIds(userId, change.getEntityId(), dto.getSegments());
-
-		BeatWorkRecord record = BeanUtil.copyProperties(dto, BeatWorkRecord.class,
-				"updatedAt", "conflictOf", "version", "deleted");
-		record.setId(change.getEntityId());
-		record.setUserId(userId);
-		record.setVersion(1);  // 新建记录初始版本为 1
-		record.setDeleted(false);
-		record.setClientUpdatedAt(change.getClientUpdatedAt());
-		record.setOriginDeviceId(deviceId);
-		// 设置默认值
-		if (record.getCrossDay() == null) {
-			record.setCrossDay(false);
-		}
-		if (record.getSource() == null) {
-			record.setSource(WorkSource.TIMER);
-		}
-		try {
-			recordMapper.insert(record);
-		} catch (DuplicateKeyException e) {
-			// 并发场景：预检通过后，其他请求抢先插入了相同 ID
-			// 此时尚未写入分段和变更日志，可以安全拒绝
-			return rejected(change, ErrorCode.INVALID_PARAM, null);
-		}
-		// 插入分段，使用客户端提供的原始 ID
-		List<BeatWorkSegment> segs = syncWriteSupport.insertSegments(userId, change.getEntityId(), dto.getSegments(), false);
-		// 记录变更日志，包含完整的新建记录快照
-		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, WorkRecordConverter.toDto(record, segs));
+	public SyncPushItemResult createRecord(Long userId, String deviceId, SyncChange change,
+	                                       WorkRecordDTO dto, WorkSource forcedSource) {
+		// 公共落库流程：预检 → 组装并插入记录 → 写分段 → 写变更日志
+		syncWriteSupport.insertWorkRecord(userId, deviceId, change, dto, forcedSource);
 		return accepted(change, 1, Resolution.NONE);
 	}
-
+	/**
+	 * 根据已接受的同步变更创建推送结果，并填充变更标识、实体信息、状态、新版本号及冲突解决结果。
+	 *
+	 * @param change     已接受的同步变更对象，用于获取变更标识、实体类型和实体标识
+	 * @param newVersion 变更被接受后生成的新版本号
+	 * @param resolution 本次变更对应的解决结果
+	 * @return 表示该同步变更已被接受的推送结果
+	 */
+	public SyncPushItemResult accepted(SyncChange change, int newVersion, Resolution resolution) {
+		SyncPushItemResult r = new SyncPushItemResult();
+		r.setChangeId(change.getChangeId());
+		r.setEntityType(change.getEntityType());
+		r.setEntityId(change.getEntityId());
+		r.setStatus(PushStatus.ACCEPTED);
+		r.setNewVersion(newVersion);
+		r.setResolution(resolution);
+		return r;
+	}
+	/**
+	 * 构建表示同步变更被拒绝的单条推送结果。
+	 *
+	 * @param change  被拒绝的同步变更项，用于填充变更 ID、实体类型和实体 ID
+	 * @param code    拒绝原因对应的业务错误码
+	 * @param message 自定义错误说明；为空时使用错误码默认说明
+	 * @return 状态为拒绝的同步推送单条结果
+	 */
+	public SyncPushItemResult rejected(SyncChange change, ErrorCode code, String message) {
+		SyncPushItemResult r = new SyncPushItemResult();
+		r.setChangeId(change.getChangeId());
+		r.setEntityType(change.getEntityType());
+		r.setEntityId(change.getEntityId());
+		r.setStatus(PushStatus.REJECTED);
+		r.setErrorCode(code.getCode());
+		r.setErrorMessage(message != null ? message : code.getMessage());
+		return r;
+	}
 	/**
 	 * 覆盖更新指定工时记录，并同步替换其分段数据。
 	 * 该方法会先校验待写入的分段 ID，随后基于当前记录版本执行乐观锁更新。
@@ -573,44 +578,6 @@ public class SyncServiceImpl implements SyncService {
 	}
 
 	// buildSettings / toSettingsDto 已抽到 SyncWriteSupport
-
-	/**
-	 * 根据已接受的同步变更创建推送结果，并填充变更标识、实体信息、状态、新版本号及冲突解决结果。
-	 *
-	 * @param change     已接受的同步变更对象，用于获取变更标识、实体类型和实体标识
-	 * @param newVersion 变更被接受后生成的新版本号
-	 * @param resolution 本次变更对应的解决结果
-	 * @return 表示该同步变更已被接受的推送结果
-	 */
-	private SyncPushItemResult accepted(SyncChange change, int newVersion, Resolution resolution) {
-		SyncPushItemResult r = new SyncPushItemResult();
-		r.setChangeId(change.getChangeId());
-		r.setEntityType(change.getEntityType());
-		r.setEntityId(change.getEntityId());
-		r.setStatus(PushStatus.ACCEPTED);
-		r.setNewVersion(newVersion);
-		r.setResolution(resolution);
-		return r;
-	}
-
-	/**
-	 * 构建表示同步变更被拒绝的单条推送结果。
-	 *
-	 * @param change  被拒绝的同步变更项，用于填充变更 ID、实体类型和实体 ID
-	 * @param code    拒绝原因对应的业务错误码
-	 * @param message 自定义错误说明；为空时使用错误码默认说明
-	 * @return 状态为拒绝的同步推送单条结果
-	 */
-	private SyncPushItemResult rejected(SyncChange change, ErrorCode code, String message) {
-		SyncPushItemResult r = new SyncPushItemResult();
-		r.setChangeId(change.getChangeId());
-		r.setEntityType(change.getEntityType());
-		r.setEntityId(change.getEntityId());
-		r.setStatus(PushStatus.REJECTED);
-		r.setErrorCode(code.getCode());
-		r.setErrorMessage(message != null ? message : code.getMessage());
-		return r;
-	}
 
 	// saveChangeLog（两个重载）已抽到 SyncWriteSupport
 	/**
@@ -934,7 +901,7 @@ public class SyncServiceImpl implements SyncService {
 						.eq(BeatGoal::getId, goalId));
 				if (used > 0) {
 					// 用和 A 分支相同的通用文案，不透露"属于别人"
-					yield rejected(change, ErrorCode.INVALID_PARAM, "实体 id 不可用");
+					rejected(change, ErrorCode.INVALID_PARAM, "实体 id 不可用");
 				}
 				BeatGoal goal = BeanUtil.copyProperties(dto, BeatGoal.class, "updatedAt", "version", "deleted");
 				// 显式用预检过的 entityId 作主键，防止 dto 里携带的 id 与归属预检用的 id 不一致
@@ -1053,7 +1020,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param keyValue  自然键值
 	 * @param label     实体中文名（异常信息用）
 	 * @param current   服务端当前行（decide 保证非空，方法内做防御性兜底）
-	 * @return 状态为 ACCEPTED 的单条推送结果
+	 * @return 状态为 accepted 的单条推送结果
 	 */
 	private <E extends SyncEntity> SyncPushItemResult softDeleteLww(BaseMapper<E> mapper, String keyColumn,
 	                                                                Object keyValue, String label, Long userId,
@@ -1079,6 +1046,25 @@ public class SyncServiceImpl implements SyncService {
 		// DELETE 日志不带快照
 		syncWriteSupport.saveChangeLog(userId, change, SyncOp.DELETE, newVersion, deviceId, null);
 		return accepted(change, newVersion, Resolution.NONE);
+	}
+
+	/**
+	 * INSERT：LWW 实体新建的公共落库尾部：插入新行 → 以写入后的行生成快照写变更日志 → 返回接受结果。
+	 * 台账、通知等实体的 INSERT 分支仅在实体组装与快照转换上不同，落库与日志骨架完全一致，统一收口到此方法。
+	 *
+	 * @param mapper              实体 Mapper
+	 * @param entity              已组装并填充同步元数据的新实体
+	 * @param snapshotAfterInsert 懒加载的快照 DTO：写入后重新加载该行并转换，保证版本、updatedAt 是服务端的值
+	 * @return accepted(change, 1, Resolution.NONE)
+	 */
+	private <E extends SyncEntity> SyncPushItemResult insertAccepted(BaseMapper<E> mapper, E entity,
+	                                                                 Long userId, String deviceId,
+	                                                                 SyncChange change,
+	                                                                 Supplier<Object> snapshotAfterInsert) {
+		mapper.insert(entity);
+		// 快照取写入后的行，保证版本、updatedAt 是服务端的值
+		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId, snapshotAfterInsert.get());
+		return accepted(change, 1, Resolution.NONE);
 	}
 
 
@@ -1207,10 +1193,9 @@ public class SyncServiceImpl implements SyncService {
 				payroll.setReceived(Boolean.TRUE.equals(dto.getReceived()));
 				payroll.setNote(dto.getNote());
 				syncWriteSupport.fillSyncMeta(payroll, change.getClientUpdatedAt(), deviceId, now);
-				payrollMapper.insert(payroll);
-				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
-						syncWriteSupport.toPayrollDto(syncWriteSupport.reloadPayroll(userId, payrollId)));
-				yield accepted(change, 1, Resolution.NONE);
+				// 插入台账行，并以写入后的行生成快照写变更日志
+				yield insertAccepted(payrollMapper, payroll, userId, deviceId, change,
+						() -> syncWriteSupport.toPayrollDto(syncWriteSupport.reloadPayroll(userId, payrollId)));
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
 			case UPDATE, RESTORE -> {
@@ -1318,10 +1303,9 @@ public class SyncServiceImpl implements SyncService {
 				// is_read 列 NOT NULL，客户端缺省按未读处理
 				notification.setIsRead(Boolean.TRUE.equals(dto.getRead()));
 				syncWriteSupport.fillSyncMeta(notification, change.getClientUpdatedAt(), deviceId, now);
-				notificationMapper.insert(notification);
-				syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, deviceId,
-						syncWriteSupport.toNotificationDto(syncWriteSupport.reloadNotification(userId, notificationId)));
-				yield accepted(change, 1, Resolution.NONE);
+				// 插入通知行，并以写入后的行生成快照写变更日志
+				yield insertAccepted(notificationMapper, notification, userId, deviceId, change,
+						() -> syncWriteSupport.toNotificationDto(syncWriteSupport.reloadNotification(userId, notificationId)));
 			}
 			// 覆盖更新 / 墓碑恢复：做的事一样（恢复多了 deleted=false，更新时它本来就是 false）
 			case UPDATE, RESTORE -> {
@@ -1479,4 +1463,5 @@ public class SyncServiceImpl implements SyncService {
 		}
 		return LwwAction.KEEP_SERVER;
 	}
+	
 }

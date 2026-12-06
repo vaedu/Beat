@@ -1,7 +1,6 @@
 package com.beat.pay.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.beat.pay.common.BizException;
 import com.beat.pay.common.ErrorCode;
@@ -17,23 +16,32 @@ import com.beat.pay.dto.record.PayrollDTO;
 import com.beat.pay.dto.record.ScheduleDTO;
 import com.beat.pay.dto.record.SettingsDTO;
 import com.beat.pay.dto.record.WorkRecordDTO;
+import com.beat.pay.entity.BeatGoal;
+import com.beat.pay.entity.BeatNotification;
+import com.beat.pay.entity.BeatPayroll;
+import com.beat.pay.entity.BeatSchedule;
 import com.beat.pay.entity.BeatUserSettings;
 import com.beat.pay.entity.BeatWorkRecord;
 import com.beat.pay.entity.BeatWorkSegment;
+import com.beat.pay.mapper.BeatGoalMapper;
+import com.beat.pay.mapper.BeatNotificationMapper;
+import com.beat.pay.mapper.BeatPayrollMapper;
+import com.beat.pay.mapper.BeatScheduleMapper;
 import com.beat.pay.mapper.BeatUserSettingsMapper;
 import com.beat.pay.mapper.BeatWorkRecordMapper;
 import com.beat.pay.mapper.BeatWorkSegmentMapper;
 import com.beat.pay.service.DataQueryService;
+import com.beat.pay.service.support.SyncWriteSupport;
+import lombok.AllArgsConstructor;
+import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-
-import cn.hutool.core.bean.BeanUtil;
-import lombok.AllArgsConstructor;
-import org.springframework.stereotype.Service;
 
 @Service
 @AllArgsConstructor
@@ -41,13 +49,19 @@ public class DataQueryServiceImpl implements DataQueryService {
 	private final BeatUserSettingsMapper settingsMapper;
 	private final BeatWorkRecordMapper workRecordMapper;
 	private final BeatWorkSegmentMapper workSegmentMapper;
+	private final BeatGoalMapper goalMapper;
+	private final BeatScheduleMapper scheduleMapper;
+	private final BeatPayrollMapper payrollMapper;
+	private final BeatNotificationMapper notificationMapper;
+	private final SyncWriteSupport syncWriteSupport;
 
 	@Override
 	public SettingsDTO getSettings(Long userId) {
-		BeatUserSettings settings =
-				settingsMapper.selectOne(new LambdaQueryWrapper<BeatUserSettings>().eq(BeatUserSettings::getUserId,
-						userId));
-		return BeanUtil.copyProperties(settings, SettingsDTO.class);
+		BeatUserSettings settings = settingsMapper.selectById(userId);   // 主键就是 userId
+		if (settings == null) {
+			return null;      // 没有设置行时怎么处理，见下
+		}
+		return syncWriteSupport.toSettingsDto(settings);
 	}
 
 	/**
@@ -84,10 +98,10 @@ public class DataQueryServiceImpl implements DataQueryService {
 					String tag = query.getTag().get(i);
 					if (i == 0) {
 						// 第一个标签：使用 JSON_CONTAINS 判断 tags 数组是否包含该标签
-						w.apply("JSON_CONTAINS(tags, JSON_ARRAY(0))", tag);
+						w.apply("JSON_CONTAINS(tags, JSON_ARRAY({0}))", tag);
 					} else {
 						// 后续标签：使用 OR 连接
-						w.or().apply("JSON_CONTAINS(tags, JSON_ARRAY(0))", tag);
+						w.or().apply("JSON_CONTAINS(tags, JSON_ARRAY({0}))", tag);
 					}
 				}
 			});
@@ -144,34 +158,154 @@ public class DataQueryServiceImpl implements DataQueryService {
 
 
 
+	/**
+	 * 查询单条工时记录（含分段）。
+	 * 按记录 ID 精确查找，必须属于当前用户，否则统一返回 404（不泄露他人记录是否存在）。
+	 * 墓碑记录（软删除）同样返回，deleted 标记随响应透出，供对账/恢复场景使用。
+	 *
+	 * @param userId   用户 ID，用于数据权限隔离
+	 * @param recordId 记录 ID（客户端生成的 UUID）
+	 * @return 工时记录 DTO，含全部分段
+	 * @throws BizException 记录不存在或不属于当前用户时抛出 30002
+	 */
 	@Override
 	public WorkRecordDTO getWorkRecord(Long userId, String recordId) {
-		// TODO: API-DAT-03（需求：CAL-002,REC-002）
-		throw new UnsupportedOperationException("TODO: API-DAT-03");
+		// 1. 按 ID + 用户 ID 查询记录（user_id 条件防止越权读取他人记录）
+		BeatWorkRecord record = workRecordMapper.selectOne(new LambdaQueryWrapper<BeatWorkRecord>()
+				.eq(BeatWorkRecord::getUserId, userId)
+				.eq(BeatWorkRecord::getId, recordId));
+		if (record == null) {
+			throw new BizException(ErrorCode.NOT_FOUND, "记录不存在或不属于当前用户");
+		}
+
+		// 2. 查询该记录的所有分段，按分段序号升序排列
+		List<BeatWorkSegment> segments = workSegmentMapper.selectList(new LambdaQueryWrapper<BeatWorkSegment>()
+				.eq(BeatWorkSegment::getUserId, userId)
+				.eq(BeatWorkSegment::getRecordId, recordId)
+				.orderByAsc(BeatWorkSegment::getSegmentNo));
+
+		// 3. 组装记录 + 分段的完整 DTO
+		return WorkRecordConverter.toDto(record, segments);
 	}
 
+	/**
+	 * 分页查询存钱目标。
+	 * 默认排除墓碑（软删除）记录，includeDeleted=true 时包含。
+	 * 按最后修改时间倒序排列（最新变更在前），ID 升序保证分页顺序稳定。
+	 *
+	 * @param userId 用户 ID，用于数据权限隔离
+	 * @param query  分页与 includeDeleted 查询参数
+	 * @return 分页结果
+	 */
 	@Override
 	public PageResult<GoalDTO> listGoals(Long userId, GoalQuery query) {
-		// TODO: API-DAT-04（需求：GOL-001~004）
-		throw new UnsupportedOperationException("TODO: API-DAT-04");
+		LambdaQueryWrapper<BeatGoal> wrapper = new LambdaQueryWrapper<BeatGoal>()
+				.eq(BeatGoal::getUserId, userId)
+				// 默认排除墓碑，除非显式要求包含
+				.eq(!Boolean.TRUE.equals(query.getIncludeDeleted()), BeatGoal::getDeleted, false)
+				.orderByDesc(BeatGoal::getUpdatedAt)
+				.orderByAsc(BeatGoal::getId);
+
+		Page<BeatGoal> result = goalMapper.selectPage(Page.of(query.getPage(), query.getSize()), wrapper);
+		List<GoalDTO> items = result.getRecords().stream()
+				.map(syncWriteSupport::toGoalDto)
+				.toList();
+		return PageResult.of(items, result.getCurrent(), result.getSize(), result.getTotal());
 	}
 
+	/**
+	 * 按日期范围（闭区间）查询排班。
+	 * 日期范围非法（起始晚于结束）或超过 366 天时返回 10001。
+	 * 默认排除墓碑记录（被删除的排班在日历上等价于无排班）。
+	 *
+	 * @param userId   用户 ID，用于数据权限隔离
+	 * @param dateFrom 起始日期（含）
+	 * @param dateTo   结束日期（含）
+	 * @return 排班列表，按日期升序
+	 * @throws BizException 日期范围非法或过大时抛出 10001
+	 */
 	@Override
 	public List<ScheduleDTO> listSchedules(Long userId, LocalDate dateFrom, LocalDate dateTo) {
-		// TODO: API-DAT-05（需求：CAL-003）
-		throw new UnsupportedOperationException("TODO: API-DAT-05");
+		// 1. 校验日期范围（起始不晚于结束、跨度不超过 366 天）
+		validateDateRange(dateFrom, dateTo);
+
+		// 2. 查询范围内的排班（排除墓碑），按日期升序
+		List<BeatSchedule> schedules = scheduleMapper.selectList(new LambdaQueryWrapper<BeatSchedule>()
+				.eq(BeatSchedule::getUserId, userId)
+				.eq(BeatSchedule::getDeleted, false)
+				.ge(BeatSchedule::getScheduleDate, dateFrom)
+				.le(BeatSchedule::getScheduleDate, dateTo)
+				.orderByAsc(BeatSchedule::getScheduleDate));
+
+		return schedules.stream()
+				.map(syncWriteSupport::toScheduleDto)
+				.toList();
 	}
 
+	/**
+	 * 分页查询薪资台账。
+	 * 支持按工资月份范围（YYYY-MM，字符串比较）、到账状态筛选，支持自定义排序（默认 payMonth,desc）。
+	 * 默认排除墓碑记录。
+	 *
+	 * @param userId 用户 ID，用于数据权限隔离
+	 * @param query  分页、月份范围、到账状态与排序参数
+	 * @return 分页结果
+	 * @throws BizException 月份格式非法、范围非法或排序参数不合法时抛出 10001
+	 */
 	@Override
 	public PageResult<PayrollDTO> listPayrolls(Long userId, PayrollQuery query) {
-		// TODO: API-DAT-06（需求：LDG-001~003）
-		throw new UnsupportedOperationException("TODO: API-DAT-06");
+		// 1. 校验并归一化月份参数（格式 YYYY-MM；空值跳过）
+		String monthFrom = normalizeMonth(query.getMonthFrom());
+		String monthTo = normalizeMonth(query.getMonthTo());
+		if (monthFrom != null && monthTo != null && monthFrom.compareTo(monthTo) > 0) {
+			throw new BizException(ErrorCode.INVALID_PARAM, "monthFrom 不能晚于 monthTo");
+		}
+
+		// 2. 构建查询条件：用户隔离 + 排除墓碑 + 月份范围 + 到账状态
+		LambdaQueryWrapper<BeatPayroll> wrapper = new LambdaQueryWrapper<BeatPayroll>()
+				.eq(BeatPayroll::getUserId, userId)
+				.eq(BeatPayroll::getDeleted, false)
+				.ge(monthFrom != null, BeatPayroll::getPayMonth, monthFrom)
+				.le(monthTo != null, BeatPayroll::getPayMonth, monthTo)
+				.eq(query.getReceived() != null, BeatPayroll::getReceived, query.getReceived());
+
+		// 3. 应用排序规则（默认 payMonth,desc），再以 ID 升序保证分页稳定
+		applyPayrollSort(wrapper, query.getSort());
+		wrapper.orderByAsc(BeatPayroll::getId);
+
+		Page<BeatPayroll> result = payrollMapper.selectPage(Page.of(query.getPage(), query.getSize()), wrapper);
+		List<PayrollDTO> items = result.getRecords().stream()
+				.map(syncWriteSupport::toPayrollDto)
+				.toList();
+		return PageResult.of(items, result.getCurrent(), result.getSize(), result.getTotal());
 	}
 
+	/**
+	 * 分页查询通知。
+	 * 支持按已读状态筛选；默认排除墓碑记录。
+	 * 按产生时间倒序排列（最新通知在前），ID 升序保证分页顺序稳定。
+	 *
+	 * @param userId 用户 ID，用于数据权限隔离
+	 * @param query  分页与已读状态筛选参数
+	 * @return 分页结果
+	 */
 	@Override
 	public PageResult<NotificationDTO> listNotifications(Long userId, NotificationQuery query) {
-		// TODO: API-DAT-07（需求：NTF-001~003）
-		throw new UnsupportedOperationException("TODO: API-DAT-07");
+		LambdaQueryWrapper<BeatNotification> wrapper = new LambdaQueryWrapper<BeatNotification>()
+				.eq(BeatNotification::getUserId, userId)
+				.eq(BeatNotification::getDeleted, false)
+				// 实体的 isRead 对应查询参数 read
+				.eq(query.getRead() != null, BeatNotification::getIsRead, query.getRead())
+				// 实体的 occurredAt 对应 DTO 的 createdAt（通知产生时间）
+				.orderByDesc(BeatNotification::getOccurredAt)
+				.orderByAsc(BeatNotification::getId);
+
+		Page<BeatNotification> result = notificationMapper.selectPage(
+				Page.of(query.getPage(), query.getSize()), wrapper);
+		List<NotificationDTO> items = result.getRecords().stream()
+				.map(syncWriteSupport::toNotificationDto)
+				.toList();
+		return PageResult.of(items, result.getCurrent(), result.getSize(), result.getTotal());
 	}
 
 	/**
@@ -197,6 +331,81 @@ public class DataQueryServiceImpl implements DataQueryService {
 	private String escapeLike(String s) {
 		return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
 	}
+
+	/**
+	 * 校验并归一化工资月份参数。
+	 * 格式必须为 YYYY-MM（如 2026-10），解析失败说明格式非法，返回 10001；
+	 * 参数为空或空白时返回 null（表示不参与筛选）。
+	 *
+	 * @param month 月份字符串，可为空
+	 * @return 归一化后的月份字符串，参数为空时返回 null
+	 * @throws BizException 月份格式非法时抛出
+	 */
+	private String normalizeMonth(String month) {
+		if (month == null || month.isBlank()) {
+			return null;
+		}
+		try {
+			// YearMonth 严格解析：2026-1、2026-13 等都会抛 DateTimeParseException
+			return YearMonth.parse(month.trim()).toString();
+		} catch (DateTimeParseException e) {
+			throw new BizException(ErrorCode.INVALID_PARAM, "月份格式应为 YYYY-MM");
+		}
+	}
+
+	/**
+	 * 排序参数解析结果：排序字段名 + 是否升序
+	 */
+	private record SortSpec(String field, boolean asc) {
+	}
+
+	/**
+	 * 解析排序参数字符串（格式：字段名,asc|desc）。
+	 * 各查询接口的排序字段白名单不同，但解析与校验规则一致，统一在此处理。
+	 *
+	 * @param sort 排序参数字符串，非空
+	 * @return 解析结果
+	 * @throws BizException 当排序参数格式错误时抛出 10001
+	 */
+	private SortSpec parseSort(String sort) {
+		// 1. 解析排序参数（格式：字段名,asc|desc）
+		String[] parts = sort.split(",");
+		if (parts.length != 2) {
+			throw new BizException(ErrorCode.INVALID_PARAM, "排序参数格式错误，应为 字段,asc|desc");
+		}
+
+		// 2. 判断是否为升序排序（不区分大小写）
+		return new SortSpec(parts[0], "asc".equalsIgnoreCase(parts[1]));
+	}
+
+	/**
+	 * 应用台账排序规则到查询条件构造器。
+	 * 排序参数格式为 "字段名,方向"，例如 "payMonth,desc"；未指定时默认按工资月份降序（最新月份在前）。
+	 * 支持的排序字段：payMonth、payDate、grossCents、netCents、updatedAt。
+	 *
+	 * @param wrapper 查询条件构造器
+	 * @param sort    排序参数字符串，可为空
+	 * @throws BizException 当排序参数格式错误或字段名不支持时抛出
+	 */
+	private void applyPayrollSort(LambdaQueryWrapper<BeatPayroll> wrapper, String sort) {
+		// 1. 未指定排序参数时，默认按工资月份降序
+		if (sort == null || sort.isBlank()) {
+			wrapper.orderByDesc(BeatPayroll::getPayMonth);
+			return;
+		}
+
+		// 2. 解析排序参数并按字段名应用排序规则
+		SortSpec spec = parseSort(sort);
+		switch (spec.field()) {
+			case "payMonth" -> wrapper.orderBy(true, spec.asc(), BeatPayroll::getPayMonth);
+			case "payDate" -> wrapper.orderBy(true, spec.asc(), BeatPayroll::getPayDate);
+			case "grossCents" -> wrapper.orderBy(true, spec.asc(), BeatPayroll::getGrossCents);
+			case "netCents" -> wrapper.orderBy(true, spec.asc(), BeatPayroll::getNetCents);
+			case "updatedAt" -> wrapper.orderBy(true, spec.asc(), BeatPayroll::getUpdatedAt);
+			default -> throw new BizException(ErrorCode.INVALID_PARAM, "不支持的排序字段");
+		}
+	}
+
 	/**
 	 * 应用排序规则到查询条件构造器。
 	 * 排序参数格式为 "字段名,方向"，例如 "workDate,desc" 或 "totalEarnCents,asc"。
@@ -213,26 +422,14 @@ public class DataQueryServiceImpl implements DataQueryService {
 			return;
 		}
 
-		// 2. 解析排序参数（格式：字段名,asc|desc）
-		String[] parts = sort.split(",");
-		if (parts.length != 2) {
-			throw new BizException(ErrorCode.INVALID_PARAM, "排序参数格式错误，应为 字段,asc|desc");
-		}
-
-		// 3. 提取字段名和排序方向
-		String field = parts[0];        // 排序字段名
-		String direction = parts[1];    // 排序方向（asc 或 desc）
-
-		// 4. 判断是否为升序排序（不区分大小写）
-		boolean asc = "asc".equalsIgnoreCase(direction);
-
-		// 5. 根据字段名应用相应的排序规则
-		switch (field) {
-			case "workDate" -> wrapper.orderBy(true, asc, BeatWorkRecord::getWorkDate);           // 按工作日期排序
-			case "startAt" -> wrapper.orderBy(true, asc, BeatWorkRecord::getStartAt);             // 按开始时间排序
-			case "totalEarnCents" -> wrapper.orderBy(true, asc, BeatWorkRecord::getTotalEarnCents); // 按总收入排序
-			case "updatedAt" -> wrapper.orderBy(true, asc, BeatWorkRecord::getUpdatedAt);         // 按更新时间排序
-			default -> throw new BizException(ErrorCode.INVALID_PARAM, "不支持的排序字段");          // 不支持的字段名
+		// 2. 解析排序参数并按字段名应用排序规则
+		SortSpec spec = parseSort(sort);
+		switch (spec.field()) {
+			case "workDate" -> wrapper.orderBy(true, spec.asc(), BeatWorkRecord::getWorkDate);             // 按工作日期排序
+			case "startAt" -> wrapper.orderBy(true, spec.asc(), BeatWorkRecord::getStartAt);               // 按开始时间排序
+			case "totalEarnCents" -> wrapper.orderBy(true, spec.asc(), BeatWorkRecord::getTotalEarnCents); // 按总收入排序
+			case "updatedAt" -> wrapper.orderBy(true, spec.asc(), BeatWorkRecord::getUpdatedAt);           // 按更新时间排序
+			default -> throw new BizException(ErrorCode.INVALID_PARAM, "不支持的排序字段");                  // 不支持的字段名
 		}
 	}
 }
