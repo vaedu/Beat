@@ -1,100 +1,194 @@
-# beat-pay-server
+<div align="center">
 
-Beat计薪 后端服务骨架（Spring Boot 单体 + MyBatis-Plus + MySQL）。对应《需求规格说明书》V1.1、《后端接口设计文档》V1.1（本期 32 个接口，含云同步同意管理 3 个）。
+# Beat计薪
 
-> 这是**骨架**：实体、DTO、枚举、统一返回、错误码、全局异常、JWT 认证、控制器与服务接口都已就位，
-> 服务实现类（`service/impl`）全部是 `TODO` 桩，调用会返回 90001。
+**打工人的实时工资计算器：每一分钟，都看得见值多少钱**
 
-## 技术栈
+HarmonyOS 原生 App · 离线优先 · 多设备同步
 
-Java 17 · Spring Boot 3.5 · MyBatis-Plus 3.5.9 · MySQL 8 · JJWT 0.12 · Lombok · Maven
-（版本号请以 Maven Central 最新稳定版为准，pom 里写的是起点。）
+![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![Java](https://img.shields.io/badge/Server-Java%2017-ED8B00?logo=openjdk&logoColor=white) ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white)
 
-## 快速开始
+<p align="center">
+  <img src="https://vaedu-obs.obs.cn-south-1.myhuaweicloud.com/timer.jpg" width="22%" />
+  <img src="https://vaedu-obs.obs.cn-south-1.myhuaweicloud.com/profile.jpg" width="22%" />
+  <img src="https://vaedu-obs.obs.cn-south-1.myhuaweicloud.com/tools.jpg" width="22%" />
+</p>
+
+</div>
+
+## 它能做什么
+
+- **实时计时算薪**：开始上班就开始计时，收入随时间实时增长；支持暂停、继续、结束，结束后自动生成工时记录
+- **离线也能用**：没有网络时可先在本地开始计时，联网后自动上报；如果账号在另一台设备上已有进行中的计时，会让你选择保留哪个、合并进记录，或取消
+- **工时与收入管理**：工时记录、目标、排班、工资台账、通知
+- **工具箱**：加班工资、月薪反推时薪、工作日统计、工作性价比、到手工资
+- **游客模式与数据迁移**：先不登录直接用，之后登录可把本地数据迁移到账号
+- **云同步**：华为账号登录，多设备数据同步；云同步需要你单独同意，随时可撤回并清除云端数据
+
+## 整体架构
+
+```mermaid
+flowchart LR
+    App["Beat计薪 App<br/>HarmonyOS / ArkTS"] -->|HTTPS| Nginx
+    Nginx --> API["Spring Boot 后端<br/>/api/v1"]
+    API --> DB[("MySQL")]
+    API -->|授权码换 UnionID| Huawei["华为账号服务"]
+    Job["定时任务<br/>注销清理 / 同步清理"] --> DB
+```
+
+## 技术亮点
+
+> 一个“离线优先 + 多设备”的 App，难点不在接口数量，而在数据一致性。下面是后端里最值得一看的几处设计。
+
+**1. 同步冲突时不丢数据**
+Push 采用基于版本号的乐观并发（`baseVersion` 必须等于服务端当前版本才直接接受）。工时记录版本不匹配时，不覆盖任何一方，而是生成带 `conflictOf` 标记的**冲突副本**交给用户处理；删除用墓碑表示，被删记录可以恢复；目标等次要实体按较新者生效。
+
+**2. 计时互斥交给数据库保证**
+`beat_timer_session` 用生成列 `active_flag`（仅 `RUNNING` / `PAUSED` 时为 1，否则为 NULL）加唯一索引 `(user_id, active_flag)`，让“同一账号同时只有一个进行中的计时”成为数据库层面的约束，并发请求也绕不过去。应用层捕获唯一键冲突后，查询占用会话并返回 `50001`，客户端据此让用户选择如何处理。
+
+```mermaid
+sequenceDiagram
+    participant A as 设备 A
+    participant S as 服务端
+    participant B as 设备 B
+    A->>S: 开始计时
+    S-->>A: 成功（RUNNING）
+    B->>S: 开始计时（离线时已在本地计时，联网后上报）
+    S-->>B: 50001 + 占用中的会话
+    B->>B: 由用户选择处理方式
+```
+
+**3. 并发 Push 不会让 Pull 漏数据**
+同步游标是自增主键，并发事务可能乱序提交，导致晚提交的行落在游标之前而被漏掉。Push 在事务内对用户行执行 `SELECT ... FOR UPDATE`，把同一用户的写入串行化。
+
+**4. 三级幂等**
+请求级、变更级、迁移批次级的幂等记录统一落在 `beat_sync_receipt`，用 `receipt_type` 区分，弱网下客户端可以放心重试。
+
+**5. 认证安全**
+Refresh Token 只存 SHA-256 哈希，每次续期都轮换；旧令牌被重复使用会判定为重放，并吊销对应会话。账号以华为 UnionID 为唯一键；授权码一次性，失败不重试；日志不打印令牌、授权码和密钥。
+
+**6. 越权与隐私合规**
+用户 ID 只取自 Token，所有带 `user_id` 的查询强制附带用户条件，不信任请求参数。云同步需要用户单独同意并记录隐私政策版本，注销设有 7 天冷静期，并由定时任务在期限内完成数据清理。
+
+**7. 金额不用浮点**
+金额与费率一律用整数“分”，时长用毫秒，计价集中在 `PricingUtil`，并有单测覆盖需求文档里的示例。
+
+## 关于本仓库
+
+本仓库是 Beat计薪 的 **后端服务**：一个 Spring Boot 单体应用，提供 **32 个 REST 接口**（前缀 `/api/v1`）。
+
+| 模块 | 说明 |
+|---|---|
+| 华为账号登录 | 授权码换取身份，以 **UnionID** 作为账号唯一键（OpenID 会随系统版本、包名、签名变化）；Access Token 30 分钟，Refresh Token 30 天滚动，轮换并检测重放 |
+| 云端同步 | 工时记录、设置、目标、排班、台账、通知的增量同步；游标式 Pull；工时记录冲突时保留双方（生成冲突副本），目标等实体按较新者生效；墓碑保留 90 天 |
+| 同步同意 | 隐私政策版本升级后需重新同意；支持撤回与清除云端数据 |
+| 计时会话 | 开始 / 暂停 / 继续 / 结束 / 取消；同一账号同一时刻只允许一个进行中的计时，跨设备互斥 |
+| 游客数据迁移 | 分批上传、校验、一次性提交到账号 |
+| 账号注销 | 7 天冷静期，15 个工作日内完成数据清理（定时任务） |
+
+请求链路上的拦截器：`RequestIdFilter`（链路 ID）→ `AuthInterceptor`（JWT 校验）→ `ConsentInterceptor`（业务数据接口校验同步同意，未同意返回 `20009`）。
+
+### 技术栈
+
+Java 17 · Spring Boot 3.4 · MyBatis-Plus 3.5 · MySQL 8 · JJWT 0.13 · Hutool · Lombok · Maven
+
+### 快速开始
+
+**环境要求**：JDK 17+、Maven 3.9+、MySQL 8
 
 ```bash
-# 1. 建库建表（本期 15 张表；schema-phase2.sql 是二批表，现在不要执行）
+# 1. 建库建表（本期 15 张表）
 mysql -uroot -p < sql/schema.sql
 
-# 2. 配置环境变量（见 .env.example），JWT_SECRET 至少 32 字节
-export DB_PASSWORD=... JWT_SECRET=...
+# 2. 配置环境变量（完整列表见 .env.example）
+export DB_PASSWORD=your_db_password
+export JWT_SECRET=$(openssl rand -base64 48)   # 至少 32 字节
+export HUAWEI_CLIENT_ID=...
+export HUAWEI_CLIENT_SECRET=...
+export HUAWEI_TOKEN_URL=...                     # 以华为官方文档为准
+export HUAWEI_USERINFO_URL=...
 
-# 3. 启动，接口前缀 /api/v1
+# 3. 启动，默认端口 8080
 mvn spring-boot:run
 ```
 
-## 目录结构
+打包部署：
+
+```bash
+mvn clean package -DskipTests
+java -jar target/app.jar
+```
+
+> 已有库升级：执行 `sql/upgrade-prv009.sql`（云同步同意相关字段）。
+> `sql/schema-phase2.sql` 是二批功能的表，本期**不要执行**。
+
+### 配置
+
+敏感项全部走环境变量，**不要写进仓库**。
+
+| 环境变量 | 说明 | 默认值 |
+|---|---|---|
+| `DB_HOST` / `DB_PORT` / `DB_NAME` | 数据库地址 | `127.0.0.1` / `3306` / `beat_pay` |
+| `DB_USER` / `DB_PASSWORD` | 数据库账号 | `beat_app` / 空 |
+| `DB_SSL` | 是否启用 SSL | `false` |
+| `JWT_SECRET` | JWT 签名密钥，**必填**，≥ 32 字节 | — |
+| `HUAWEI_CLIENT_ID` / `HUAWEI_CLIENT_SECRET` | 华为账号凭据 | — |
+| `HUAWEI_TOKEN_URL` / `HUAWEI_USERINFO_URL` | 华为接口地址 | — |
+
+业务参数（同步批量上限、冷静期天数、计时容差、幂等记录保留期等）在 `application.yml` 的 `beat.biz` 下。
+
+### 接口概览
+
+统一前缀 `/api/v1`，统一返回 `Result`，错误码见 `ErrorCode`。
+
+<details>
+<summary>展开查看 32 个接口</summary>
+
+| 模块 | 方法与路径 |
+|---|---|
+| 认证（4） | `POST /auth/huawei/login`、`POST /auth/token/refresh`、`POST /auth/logout`、`POST /auth/logout-all` |
+| 用户（2） | `GET /users/me`、`DELETE /users/me` |
+| 设备（3） | `PUT /devices/current`、`GET /devices`、`DELETE /devices/{deviceId}` |
+| 同步（6） | `POST /sync/push`、`GET /sync/pull`、`GET /sync/status`、`GET /sync/consent`、`PUT /sync/consent`、`DELETE /sync/data` |
+| 计时（6） | `GET /timer/sessions/current`、`POST /timer/sessions`，以及 `/timer/sessions/{id}/` 下的 `pause`、`resume`、`stop`、`cancel` |
+| 迁移（4） | `POST /migrations`、`POST /migrations/{id}/batches`、`GET /migrations/{id}`、`POST /migrations/{id}/commit` |
+| 只读查询（7） | `GET /settings`、`/work-records`、`/work-records/{recordId}`、`/goals`、`/schedules`、`/payrolls`、`/notifications` |
+
+</details>
+
+### 目录结构
 
 ```
-sql/                 建表脚本（schema.sql 本期 / schema-phase2.sql 二批）
+sql/                   建表脚本（schema.sql 本期 / schema-phase2.sql 二批 / upgrade-*.sql 升级）
 src/main/java/com/beat/pay/
-  BeatPayApplication
-  common/            Result、PageResult、ErrorCode、BizException、GlobalExceptionHandler、RequestIdFilter
-  config/            MybatisPlus（分页/自动填充）、WebMvc（认证拦截）、JwtProperties、HuaweiProperties、BizProperties
-  security/          JwtUtil、AuthInterceptor、ConsentInterceptor（云同步同意校验）、UserContext（userId 只取自 Token）
-  client/            HuaweiAccountClient（授权码换取，TODO）
-  controller/        7 个控制器 = 32 个接口，注释里带接口编号与需求编号
-  service/ + impl/   服务接口与 TODO 桩
-  entity/            15 个实体（与建表脚本逐字段对照过）+ BaseEntity / SyncEntity / CreatedOnlyEntity
-  mapper/            15 个 Mapper
-  model/             JSON 列值对象（PayRule、PricingPart、TimerSegmentData…）
-  dto/               按接口分组：auth device migration sync timer record query
-  enums/             全部枚举（TimerStatus 带 isActive()）
-  util/              PricingUtil（计价）、HashUtil、IdUtils
-  job/               注销清理、同步清理（定时任务桩）
-src/test/            PricingUtilTest（需求 5.3 的 150 元示例）
+├── common/            Result、ErrorCode、BizException、全局异常处理、RequestIdFilter
+├── config/            MyBatis-Plus、WebMvc、JWT / 华为 / 业务参数配置
+├── security/          JwtUtil、AuthInterceptor、ConsentInterceptor、UserContext
+├── client/            华为账号服务客户端
+├── controller/        7 个控制器
+├── service/ + impl/   服务接口与实现（同步、计时、迁移是核心）
+├── entity/ mapper/    15 个实体与 Mapper，与建表脚本逐字段对应
+├── dto/ model/ enums/ 请求响应对象、JSON 列值对象、枚举
+├── validator/         同步载荷校验
+├── util/              PricingUtil（计价）、IdempotencyHelper 等
+└── job/               注销清理、同步清理（定时任务）
+src/test/              PricingUtilTest、MigrationServiceImplTest
 ```
 
-## 关键约定（实现时务必遵守）
+## 开发约定
 
-1. **越权防护**：业务实体主键是客户端 UUID，**禁止对带 user_id 的实体直接用 `selectById/updateById/deleteById`**，
-   一律用 `LambdaQueryWrapper` 同时带 `user_id`；用户 ID 只用 `UserContext.userId()`。
-2. **版本与删除**：不要用 MyBatis-Plus 的 `@Version` / `@TableLogic`。版本号和墓碑由同步服务显式控制
-   （`baseVersion == 当前 version` 才直接接受，否则按需求 5.9 处理冲突）。
-3. **金额与时间**：金额/费率一律整数“分”，时长毫秒，时间点毫秒时间戳（UTC）；计价用 `PricingUtil`（四舍五入到分）。
-4. **计时互斥**：靠 `beat_timer_session` 的生成列 `active_flag` + 唯一索引 `(user_id, active_flag)`。
-   `active_flag` 是生成列，**实体不映射、不可写入**；开始计时时捕获唯一键冲突，再查询占用会话，返回 `50001`。
-5. **同步游标**：`beat_sync_change.id` 是自增游标。并发事务可能乱序提交，Push 处理时应对同一用户串行化
-   （例如事务内先 `SELECT ... FOR UPDATE` 锁该用户的 `sys_user` 行），否则 Pull 可能漏掉晚提交的行。
-6. **幂等**：请求级/变更级/迁移批次级都落 `beat_sync_receipt`（用 `receipt_type` 区分）。
-7. **JSON 列**：用 `JacksonTypeHandler`，泛型字段（`List<String>` 等）需要 MyBatis-Plus ≥ 3.5.6；表上有 JSON 列的实体都开了 `autoResultMap`。
-8. **授权码一次性**：`HuaweiAccountClient` 失败即抛 `20006`，**不重试**；日志不要打印 Token、授权码、client_secret。
-9. **所有时间为 UTC**；`workDate` 是客户端按设备时区算好的日期，服务端不重算。
+给后续改代码的人：以下约定是实现里反复踩过的坑，改动相关逻辑前请先读一遍。
 
-## 与接口文档 8.1/8.2 的差异（已在 SQL 注释里说明）
+1. **越权防护**：业务实体主键是客户端生成的 UUID，带 `user_id` 的实体**禁止**直接 `selectById / updateById / deleteById`，一律用 `LambdaQueryWrapper` 同时带 `user_id`；用户 ID 只取自 `UserContext.userId()`（来自 Token，不信任请求参数）。
+2. **版本与删除**：不使用 MyBatis-Plus 的 `@Version` / `@TableLogic`，版本号和墓碑由同步服务显式控制。
+3. **金额与时间**：金额、费率一律整数“分”，时长用毫秒，时间点用毫秒时间戳（UTC）；计价统一走 `PricingUtil`（四舍五入到分）。
+4. **计时互斥**：由 `beat_timer_session` 的生成列 `active_flag` 加唯一索引 `(user_id, active_flag)` 保证。开始计时时捕获唯一键冲突，再查询占用会话并返回 `50001`。
+5. **同步游标**：`beat_sync_change.id` 自增作为游标。并发事务可能乱序提交，Push 时在事务内对用户行加锁（`SELECT ... FOR UPDATE`）串行化，避免 Pull 漏数据。
+6. **幂等**：请求级、变更级、迁移批次级统一落 `beat_sync_receipt`，用 `receipt_type` 区分。
+7. **授权码一次性**：华为授权码换取失败即抛 `20006`，不重试；日志中不打印 Token、授权码、`client_secret`。
 
-| 位置 | 差异 | 原因 |
-|---|---|---|
-| `beat_payroll` | 只建 `(user_id, pay_month)` 普通索引，不建唯一键 | 软删除后再加同月份会冲突，去重交给应用层（需求 5.8） |
-| `beat_sync_receipt` | 唯一键为 `(user_id, receipt_type, idem_key)` | 同表承载请求级/变更级/迁移批次幂等 |
-| `sys_user` | 增加 `sync_consent_at`、`sync_consent_version` | 云同步单独同意（PRV-004）需要留痕 |
-| 业务表主键 | 单列主键（UUID），不是 `(user_id, id)` 复合主键 | MyBatis-Plus 不支持复合主键；靠查询必带 `user_id` 保证隔离 |
-| `beat_holiday` | 放在 `schema-phase2.sql` | 本期节假日用 App 内置 JSON |
+## 开发状态
 
-## 建议实现顺序
-
-| 顺序 | 内容 | 接口 |
-|---|---|---|
-| 1 | 会话校验（`AuthInterceptor` TODO）、幂等工具类、`HuaweiAccountClient` | — |
-| 2 | 登录、续期（轮换 + 重放检测）、退出 | API-AUTH-01~04 |
-| 3 | 用户信息、注销（冷静期 + 15 个工作日内删除）、设备管理 | API-AUTH-05/06、API-DEV-01~03 |
-| 4 | 同步 Push / Pull / Status（先做 WORK_RECORD 与 SETTINGS）；同意管理与清除云端数据 | API-SYNC-01~06 |
-| 5 | 计时会话（互斥、状态机、结束时落库 + 校验） | API-TMR-01~06 |
-| 6 | 游客数据迁移 | API-MIG-01~04 |
-| 7 | 只读查询 | API-DAT-01~07 |
-| 8 | 定时任务（注销清理、墓碑与幂等记录清理） | — |
-
-## 还没做 / 待补
-
-- **PRV-009 已补进文档与骨架**：`GET/PUT /sync/consent`、`DELETE /sync/data`，以及 `ConsentInterceptor`（业务数据接口未同意返回 20009）。
-  实现要点：同意记录在 `sys_user.sync_consent_*`；撤回=关闭；清除=关闭并删除云端业务数据（不删账号、会话、设备）。
-  已有库升级：执行 `sql/upgrade-prv009.sql`。
-- `HuaweiAccountClientImpl` 按华为官方文档实现（地址、参数、鉴权为配置项，未写死）。
-- 二批接口（统计对账、备份导出、节假日下发、城市数据、反馈附件）未建骨架。
-
-## 已验证 / 未验证
-
-- 已验证：`schema.sql` 在 MariaDB 10.11 上可执行；计时互斥唯一索引行为符合预期；
-  15 个实体与 15 张表的字段逐一一致；Java 源码无语法错误；`PricingUtil` 结果与需求 5.3 示例一致（60 + 90 = 150 元）。
-- **未验证**：没有用 Maven 在真实依赖下完整编译（本环境无法访问 Maven Central）。第一次 `mvn compile` 若报依赖/版本问题，
-  先核对 pom 里的版本号；MyBatis-Plus 3.5.9 起分页插件在独立模块 `mybatis-plus-jsqlparser`，pom 已加。
+- 后端本期 32 个接口均已实现，包含登录、同步、计时、迁移、查询与定时任务。
+- 单元测试目前覆盖计价与迁移；同步与计时的集成测试待补充。
+- 二批功能（统计对账、备份导出、节假日下发、城市数据、反馈附件）尚未开始。
