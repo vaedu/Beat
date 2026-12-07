@@ -6,6 +6,8 @@
 
 HarmonyOS 原生 App · 离线优先 · 多设备同步
 
+📱 [前端仓库（HarmonyOS App）](https://github.com/vaedu/beat-app) · 🖥 后端仓库（本仓库）
+
 ![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![Java](https://img.shields.io/badge/Server-Java%2017-ED8B00?logo=openjdk&logoColor=white) ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white)
 
 <p align="center">
@@ -76,6 +78,8 @@ Refresh Token 只存 SHA-256 哈希，每次续期都轮换；旧令牌被重复
 ## 关于本仓库
 
 本仓库是 Beat计薪 的 **后端服务**：一个 Spring Boot 单体应用，提供 **32 个 REST 接口**（前缀 `/api/v1`）。
+
+\> 配套的 HarmonyOS 客户端（ArkTS）见 [vaedu/beat-app](https://github.com/vaedu/beat-app)，两个仓库共用 `/api/v1` 这套接口约定。
 
 | 模块 | 说明 |
 |---|---|
