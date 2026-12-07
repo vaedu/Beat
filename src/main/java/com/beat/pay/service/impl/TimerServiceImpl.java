@@ -444,6 +444,8 @@ public class TimerServiceImpl implements TimerService {
 			}
 			// 保留原分段列表原样落库（取消不改动分段数据），状态置为 CANCELED，版本号 +1
 			List<TimerSegmentData> segs = new ArrayList<>(session.getSegments());
+			TimerSegmentData last = segs.get(segs.size() - 1);
+			if (last.getEndAt() == null) last.setEndAt(occurredAt);
 			saveSession(userId,session,TimerStatus.CANCELED,segs,req.getDeviceId(),occurredAt,null);
 			// 重新加载以返回数据库中的最新状态
 			return toVo(loadSession(userId,sessionId),now);
@@ -472,17 +474,29 @@ public class TimerServiceImpl implements TimerService {
 		List<TimerSegmentVO> tvo = BeanUtil.copyToList(s.getSegments(), TimerSegmentVO.class);
 		vo.setSegments(tvo);
 		vo.setServerTime(serverTime);
-		if (s.getEndedAt() != null) {
-			vo.setAccumulatedMs(Math.max(0L, s.getEndedAt() - s.getStartedAt()));
-		}
-		if (TimerStatus.RUNNING.equals(s.getStatus())) {
-			vo.setAccumulatedMs(Math.max(0L, serverTime - s.getStartedAt()));
-		} else {
-			vo.setAccumulatedMs(0L);
-		}
+		vo.setAccumulatedMs(accumulated(s, serverTime));
 		return vo;
 	}
 
+	/**
+	 * 计算指定计时会话中所有时间片段的累计时长。
+	 * 对于未结束的会话，使用传入的服务器时间作为会话结束时间；
+	 * 对于未结束的时间片段，使用会话结束时间或服务器时间作为片段结束时间。
+	 * 若片段结束时间早于开始时间，则该片段按 0 计入累计时长。
+	 *
+	 * @param s 需要计算累计时长的计时会话
+	 * @param serverTime 当前服务器时间，用于替代未结束会话或未结束片段的结束时间
+	 * @return 所有时间片段累计得到的总时长
+	 */
+	private long accumulated(BeatTimerSession s, long serverTime) {
+		long openEnd = s.getEndedAt() != null ? s.getEndedAt() : serverTime;
+		long sum = 0;
+		for (TimerSegmentData seg : s.getSegments()) {
+			long end = seg.getEndAt() != null ? seg.getEndAt() : openEnd;
+			sum += Math.max(0L, end - seg.getStartAt());
+		}
+		return sum;
+	}
 	/**
 	 * 查询指定用户当前处于活跃状态（RUNNING 或 PAUSED）的计时会话。
 	 *
