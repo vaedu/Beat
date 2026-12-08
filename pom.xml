@@ -20,7 +20,7 @@
     <properties>
         <java.version>17</java.version>
         <lombok.version>1.18.42</lombok.version>
-        <mybatis-plus.version>3.5.18.1</mybatis-plus.version>
+        <mybatis-plus.version>3.5.19</mybatis-plus.version>
         <jjwt.version>0.13.0</jjwt.version>
         <hutool.version>5.8.48</hutool.version>
         <mysql.version>26.10.0</mysql.version>
@@ -45,11 +45,16 @@
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
         </dependency>
+        <!-- Boot 4 需显式引入 jackson2 模块才会自动配置 Jackson 2 的 ObjectMapper bean（供业务代码注入） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-jackson2</artifactId>
+        </dependency>
 
-        <!-- MyBatis-Plus：3.5.9 起分页插件拆到 mybatis-plus-jsqlparser -->
+        <!-- MyBatis-Plus：Boot 4 需用 spring-boot4-starter（3.5.9 起分页插件拆到 mybatis-plus-jsqlparser） -->
         <dependency>
             <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
             <version>${mybatis-plus.version}</version>
         </dependency>
         <dependency>
