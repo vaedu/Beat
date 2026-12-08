@@ -90,13 +90,17 @@ public class SyncServiceImpl implements SyncService {
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public SyncPushResult push(Long userId, String idemKey, SyncPushRequest req) {
-		// 1. 校验设备是否已绑定到当前用户，未绑定则拒绝推送
-		syncWriteSupport.chkDevice(userId, req.getDeviceId());
+		// 验证是否超限
+		if (req.getChanges().size() > bizProps.getSync().getMaxChangesPerPush()) {
+			throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE);
+		}
 		// 2. 对用户行加锁，防止同一用户的并发推送互相干扰（特别是版本冲突检测）
 		userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
 				.eq(SysUser::getId, userId)
 				.last("FOR UPDATE"));
-		// 3. 请求级幂等：同一 idemKey 只执行一次，重复请求直接返回之前的结果
+		// 3. 校验设备是否已绑定到当前用户，未绑定则拒绝推送
+		syncWriteSupport.chkDevice(userId, req.getDeviceId());
+		// 4. 请求级幂等：同一 idemKey 只执行一次，重复请求直接返回之前的结果
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, SyncPushResult.class, () -> {
 			List<SyncPushItemResult> results = new ArrayList<>();
 			// 逐条处理变更，确保单条失败不影响其他变更的处理
@@ -296,7 +300,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param forcedSource 强制指定的记录来源；null 时沿用 DTO 中的来源（缺省 TIMER）
 	 * @return 新建成功的结果（accepted，版本 1）
 	 */
-	public SyncPushItemResult createRecord(Long userId, String deviceId, SyncChange change,
+	private SyncPushItemResult createRecord(Long userId, String deviceId, SyncChange change,
 	                                       WorkRecordDTO dto, WorkSource forcedSource) {
 		// 公共落库流程：预检 → 组装并插入记录 → 写分段 → 写变更日志
 		syncWriteSupport.insertWorkRecord(userId, deviceId, change, dto, forcedSource);
@@ -310,7 +314,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param resolution 本次变更对应的解决结果
 	 * @return 表示该同步变更已被接受的推送结果
 	 */
-	public SyncPushItemResult accepted(SyncChange change, int newVersion, Resolution resolution) {
+	private SyncPushItemResult accepted(SyncChange change, int newVersion, Resolution resolution) {
 		SyncPushItemResult r = new SyncPushItemResult();
 		r.setChangeId(change.getChangeId());
 		r.setEntityType(change.getEntityType());
@@ -328,7 +332,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param message 自定义错误说明；为空时使用错误码默认说明
 	 * @return 状态为拒绝的同步推送单条结果
 	 */
-	public SyncPushItemResult rejected(SyncChange change, ErrorCode code, String message) {
+	private SyncPushItemResult rejected(SyncChange change, ErrorCode code, String message) {
 		SyncPushItemResult r = new SyncPushItemResult();
 		r.setChangeId(change.getChangeId());
 		r.setEntityType(change.getEntityType());
@@ -826,7 +830,7 @@ public class SyncServiceImpl implements SyncService {
 	 * @param user 用户实体
 	 * @return 授权状态视图对象
 	 */
-	public SyncConsentVO toVo(SysUser user) {
+	private SyncConsentVO toVo(SysUser user) {
 		String current = bizProps.getConsent().getCurrentPolicyVersion();
 		SyncConsentVO vo = new SyncConsentVO();
 		// 授权有效的条件：有授权时间且政策版本匹配当前版本
@@ -1292,14 +1296,9 @@ public class SyncServiceImpl implements SyncService {
 				}
 			}
 			BeatNotification notification = new BeatNotification();
+				BeanUtil.copyProperties(dto,notification,"id","userId");
 				notification.setId(notificationId);
 				notification.setUserId(userId);
-				notification.setType(dto.getType());
-				notification.setTitle(dto.getTitle());
-				// 以下列可为空，直接透传
-				notification.setContent(dto.getContent());
-				notification.setGoalId(dto.getGoalId());
-				notification.setOccurredAt(dto.getCreatedAt());
 				// is_read 列 NOT NULL，客户端缺省按未读处理
 				notification.setIsRead(Boolean.TRUE.equals(dto.getRead()));
 				syncWriteSupport.fillSyncMeta(notification, change.getClientUpdatedAt(), deviceId, now);

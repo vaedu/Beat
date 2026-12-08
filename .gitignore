@@ -5,3 +5,5 @@ target/
 *.log
 .vscode/
 文档/
+
+scripts/

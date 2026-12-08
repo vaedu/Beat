@@ -6,11 +6,16 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** 全局异常处理：统一输出 Result 包装 + 对应 HTTP 状态码 */
 @Slf4j
@@ -60,7 +65,25 @@ public class GlobalExceptionHandler {
         log.error("Unhandled exception", e);
         return build(ErrorCode.INTERNAL_ERROR, null, null);
     }
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    public ResponseEntity<Result<Object>> handleNotFound(Exception e) {
+        return build(ErrorCode.NOT_FOUND, "接口不存在", null);
+    }
 
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Result<Object>> handleMissingParam(MissingServletRequestParameterException e) {
+        return build(ErrorCode.INVALID_PARAM, "缺少请求参数：" + e.getParameterName(), null);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Result<Object>> handleMethod(HttpRequestMethodNotSupportedException e) {
+        return build(ErrorCode.INVALID_PARAM, "不支持的请求方法：" + e.getMethod(), null);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Result<Object>> handleMediaType(HttpMediaTypeNotSupportedException e) {
+        return build(ErrorCode.INVALID_PARAM, "不支持的 Content-Type", null);
+    }
     private static String fieldErrors(BindException e) {
         return e.getBindingResult().getFieldErrors().stream()
                 .map(f -> f.getField() + " " + f.getDefaultMessage())

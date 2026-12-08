@@ -49,10 +49,10 @@ public class MigrationServiceImpl implements MigrationService {
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public MigrationTaskVO create(Long userId, String idemKey, MigrationCreateRequest req) {
-		// 1. 校验设备是否已绑定到当前用户，未绑定则拒绝
-		syncWriteSupport.chkDevice(userId, req.getDeviceId());
-		// 2. 对用户行加锁，防止同一用户的并发互相干扰（特别是版本冲突检测）
+		// 1. 对用户行加锁，防止同一用户的并发互相干扰（特别是版本冲突检测）
 		syncWriteSupport.lockUser(userId);
+		// 2. 校验设备是否已绑定到当前用户，未绑定则拒绝
+		syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		long now = System.currentTimeMillis();
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, MigrationTaskVO.class, () -> {
 			BeatMigrationTask migrationTask = findTask(userId, req.getMigrationId());
@@ -151,6 +151,10 @@ public class MigrationServiceImpl implements MigrationService {
 	@Transactional(rollbackFor = Exception.class)
 	public MigrationBatchResult submitBatch(Long userId, String idemKey, String migrationId,
 	                                        MigrationBatchRequest req) {
+		int max = bizProps.getMigration().getBatchMaxItems();
+		if (req.getItems().size() > max) {          // 字段名以 MigrationBatchRequest 为准
+			throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE);
+		}
 		long now = System.currentTimeMillis();
 		syncWriteSupport.lockUser(userId);
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, MigrationBatchResult.class, () -> {
@@ -365,14 +369,10 @@ public class MigrationServiceImpl implements MigrationService {
 			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM, "实体 id 不可用");
 		}
 		BeatPayroll p = new BeatPayroll();
+		BeanUtil.copyProperties(dto, p,"received","id","userId");
 		p.setId(id);
 		p.setUserId(userId);
-		p.setPayMonth(dto.getPayMonth());
-		p.setPayDate(dto.getPayDate());
-		p.setGrossCents(dto.getGrossCents());
-		p.setNetCents(dto.getNetCents());
 		p.setReceived(Boolean.TRUE.equals(dto.getReceived()));
-		p.setNote(dto.getNote());
 		syncWriteSupport.fillSyncMeta(p, change.getClientUpdatedAt(), task.getDeviceId(), now);   // 必须在 insert 之前
 		payrollMapper.insert(p);
 		syncWriteSupport.saveChangeLog(userId, change, SyncOp.UPSERT, 1, task.getDeviceId(),

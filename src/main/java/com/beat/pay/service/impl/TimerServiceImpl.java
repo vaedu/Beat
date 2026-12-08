@@ -99,8 +99,8 @@ public class TimerServiceImpl implements TimerService {
 	@Transactional(rollbackFor = Exception.class)
 	public TimerSessionVO start(Long userId, String idemKey, TimerStartRequest req) {
 		// 前置校验：设备合法性 + 用户级互斥锁，防止并发写入
-		SysUserDevice device = syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		syncWriteSupport.lockUser(userId);
+		SysUserDevice device = syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		long now = System.currentTimeMillis();
 		// 幂等包裹：同一 idemKey 的重复请求只会真正执行一次，其余直接复用首次结果
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, TimerSessionVO.class, () -> {
@@ -199,8 +199,8 @@ public class TimerServiceImpl implements TimerService {
 	public TimerSessionVO pause(Long userId, String idemKey, String sessionId, TimerActionRequest req) {
 		long now = System.currentTimeMillis();
 		// 前置校验：设备合法性 + 用户级互斥锁
-		syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		syncWriteSupport.lockUser(userId);
+		syncWriteSupport.chkDevice(userId, req.getDeviceId());
 		// 幂等包裹：重复请求直接复用首次结果
 		return idempotencyHelper.execute(userId, ReceiptType.REQUEST, idemKey, req, TimerSessionVO.class, () -> {
 			// 加载会话（不存在抛 TIMER_NOT_FOUND）
