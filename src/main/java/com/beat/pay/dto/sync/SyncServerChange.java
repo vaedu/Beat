@@ -2,7 +2,7 @@ package com.beat.pay.dto.sync;
 
 import com.beat.pay.enums.EntityType;
 import com.beat.pay.enums.SyncOp;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import lombok.Data;
 
 /** Pull 变更项 */

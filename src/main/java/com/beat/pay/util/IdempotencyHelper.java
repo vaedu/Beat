@@ -8,9 +8,10 @@ import com.beat.pay.config.BizProperties;
 import com.beat.pay.entity.BeatSyncReceipt;
 import com.beat.pay.enums.ReceiptType;
 import com.beat.pay.mapper.BeatSyncReceiptMapper;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
@@ -42,11 +43,11 @@ public class IdempotencyHelper {
 	/** 只用来算请求摘要：Map 按键排序，保证“内容相同”一定得到相同的 JSON */
 	private final ObjectMapper hashMapper;
 
-	public IdempotencyHelper(BeatSyncReceiptMapper receiptMapper, BizProperties bizProps, ObjectMapper objectMapper) {
+	public IdempotencyHelper(BeatSyncReceiptMapper receiptMapper, BizProperties bizProps, JsonMapper objectMapper) {
 		this.receiptMapper = receiptMapper;
 		this.bizProps = bizProps;
 		this.objectMapper = objectMapper;
-		this.hashMapper = objectMapper.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+		this.hashMapper = objectMapper.rebuild().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
 	}
 
 	/**
@@ -150,7 +151,7 @@ public class IdempotencyHelper {
 		}
 		try {
 			return objectMapper.readValue(existing.getResponseBody(), resultType);
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("幂等响应反序列化失败", e);
 		}
 	}
@@ -158,7 +159,7 @@ public class IdempotencyHelper {
 	private String requestHash(Object request) {
 		try {
 			return HashUtil.sha256Hex(hashMapper.writeValueAsString(request));
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("请求摘要计算失败", e);
 		}
 	}
@@ -166,7 +167,7 @@ public class IdempotencyHelper {
 	private String toJson(Object value) {
 		try {
 			return objectMapper.writeValueAsString(value);
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("幂等响应序列化失败", e);
 		}
 	}

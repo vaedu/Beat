@@ -28,8 +28,7 @@ import com.beat.pay.model.TimerSegmentData;
 import com.beat.pay.service.support.SyncWriteSupport;
 import com.beat.pay.util.IdempotencyHelper;
 import com.beat.pay.validator.SyncPayloadValidator;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.json.JsonMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,7 +94,7 @@ class TimerServiceImplTest {
     void setUp() {
         service = new TimerServiceImpl(timerSessionMapper, idempotencyHelper, new BizProperties(),
                 syncWriteSupport, payloadValidator, recordMapper, segmentMapper,
-                new ObjectMapper().registerModule(new JavaTimeModule()));
+                new JsonMapper());
 
         SysUserDevice device = new SysUserDevice();
         device.setId(1L);

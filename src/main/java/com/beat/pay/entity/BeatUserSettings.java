@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler;
 import com.beat.pay.enums.MotivationSource;
 import com.beat.pay.enums.PayMode;
 import com.beat.pay.model.CustomRates;
@@ -37,11 +37,11 @@ public class BeatUserSettings extends BaseEntity {
     private Integer overtimeThresholdMinutes;
 
     /** 自定义费率 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private CustomRates customRates;
 
     /** 功能开关 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private Switches switches;
 
     /** 计时提醒分钟数 */
@@ -51,26 +51,26 @@ public class BeatUserSettings extends BaseEntity {
     private MotivationSource motivationSource;
 
     /** 自定义激励词 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private List<String> customMotivations;
 
     /** 主题颜色 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private Theme theme;
 
     /** 是否完成引导 */
     private Boolean onboarded;
 
     /** 工具排序 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private List<Integer> toolsOrder;
 
     /** 隐藏工具 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private List<Integer> toolsHidden;
 
     /** 字段级最后修改时间 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private Map<String, Long> fieldUpdatedAt;
 
     /** 客户端修改时间 */

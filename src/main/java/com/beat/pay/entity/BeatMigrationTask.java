@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler;
 import com.beat.pay.enums.MigrationStatus;
 import com.beat.pay.model.EntityCounts;
 import lombok.Data;
@@ -35,11 +35,11 @@ public class BeatMigrationTask extends BaseEntity {
     private MigrationStatus status;
 
     /** 预期数量 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private EntityCounts expectedCounts;
 
     /** 已收到数量 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private EntityCounts receivedCounts;
 
     /** 新写入条数 */

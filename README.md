@@ -8,7 +8,7 @@ HarmonyOS 原生 App · 离线优先 · 多设备同步
 
 📱 [前端仓库（HarmonyOS App）](https://github.com/vaedu/beat-app) · 🖥 后端仓库（本仓库）
 
-![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![Java](https://img.shields.io/badge/Server-Java%2017-ED8B00?logo=openjdk&logoColor=white) ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white) ![License](https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white)
+![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![Java](https://img.shields.io/badge/Server-Java%2017-ED8B00?logo=openjdk&logoColor=white) ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2-6DB33F?logo=springboot&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white) ![License](https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white)
 
 <p align="center">
   <img src="https://vaedu-obs.obs.cn-south-1.myhuaweicloud.com/timer.jpg" width="22%" />
@@ -94,7 +94,7 @@ Refresh Token 只存 SHA-256 哈希，每次续期都轮换；旧令牌被重复
 
 ### 技术栈
 
-Java 17 · Spring Boot 3.4 · MyBatis-Plus 3.5 · MySQL 8 · JJWT 0.13 · Hutool · Lombok · Maven
+Java 17 · Spring Boot 4.2 · Jackson 3（`tools.jackson`，Boot 4 默认 JSON 栈，业务代码全面使用；MyBatis-Plus JSON 列走 `Jackson3TypeHandler`） · MyBatis-Plus 3.5 · MySQL 8 · JJWT 0.13 · Hutool · Lombok · Maven
 
 ### 快速开始
 

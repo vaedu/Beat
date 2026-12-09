@@ -36,20 +36,7 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
-        <!-- Boot 4 起默认 JSON 栈为 Jackson 3；业务代码/jjwt/hutool 仍用 Jackson 2，显式引入（版本由 Boot 的 jackson-2-bom 管理） -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
-        </dependency>
-        <!-- Boot 4 需显式引入 jackson2 模块才会自动配置 Jackson 2 的 ObjectMapper bean（供业务代码注入） -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-jackson2</artifactId>
-        </dependency>
+        <!-- Boot 4 默认 JSON 栈为 Jackson 3（tools.jackson），由 spring-boot-starter-web 传递引入，无需显式声明 -->
 
         <!-- MyBatis-Plus：Boot 4 需用 spring-boot4-starter（3.5.9 起分页插件拆到 mybatis-plus-jsqlparser） -->
         <dependency>

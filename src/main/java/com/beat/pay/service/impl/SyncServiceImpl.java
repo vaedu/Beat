@@ -28,8 +28,8 @@ import com.beat.pay.service.support.SyncWriteSupport;
 import com.beat.pay.util.IdUtils;
 import com.beat.pay.util.IdempotencyHelper;
 import com.beat.pay.util.JobUtils;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -156,7 +156,7 @@ public class SyncServiceImpl implements SyncService {
 						SyncPushItemResult.class);
 				result.setStatus(PushStatus.DUPLICATE);
 				return result;
-			} catch (JsonProcessingException e) {
+			} catch (JacksonException e) {
 				throw new IllegalStateException("变更幂等记录反序列化失败 changeId=" + change.getChangeId(), e);
 			}
 		}
@@ -601,7 +601,7 @@ public class SyncServiceImpl implements SyncService {
 		r.setIdemKey(changeId);
 		try {
 			r.setResponseBody(objectMapper.writeValueAsString(result));
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("变更幂等记录序列化失败 changeId=" + changeId, e);
 		}
 		r.setHttpStatus(200);
@@ -693,7 +693,7 @@ public class SyncServiceImpl implements SyncService {
 		if (change.getOp() == SyncOp.UPSERT && change.getPayload() != null) {
 			try {
 				serverChange.setPayload(objectMapper.readTree(change.getPayload()));
-			} catch (JsonProcessingException e) {
+			} catch (JacksonException e) {
 				throw new IllegalStateException(
 						"变更日志快照解析失败 seq=" + change.getId()
 								+ " entityType=" + change.getEntityType()
@@ -1396,14 +1396,14 @@ public class SyncServiceImpl implements SyncService {
 	private String toJson(Object obj) {
 		try {
 			return objectMapper.writeValueAsString(obj);
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("对象序列化为 JSON 失败", e);
 		}
 	}
 
 	/**
 	 * 对象为 null 时返回 null，否则序列化为 JSON。
-	 * Wrapper 的 set 不会应用 JacksonTypeHandler，JSON 列必须手动序列化。
+	 * Wrapper 的 set 不会应用 Jackson3TypeHandler，JSON 列必须手动序列化。
 	 */
 	private String jsonOrNull(Object v) {
 		return v == null ? null : toJson(v);

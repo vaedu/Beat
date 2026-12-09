@@ -17,11 +17,6 @@ spring:
     deserialization:
       fail-on-unknown-properties: false     # 向后兼容：忽略未知字段
     time-zone: UTC
-  jackson2:                                  # Boot 4：业务代码注入的 Jackson 2 ObjectMapper，配置与上方保持一致
-    default-property-inclusion: always
-    deserialization:
-      fail-on-unknown-properties: false
-    time-zone: UTC
 management:
   endpoints:
     web:

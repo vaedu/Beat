@@ -23,7 +23,7 @@ import com.beat.pay.service.support.SyncWriteSupport;
 import com.beat.pay.util.IdUtils;
 import com.beat.pay.util.IdempotencyHelper;
 import com.beat.pay.validator.SyncPayloadValidator;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;

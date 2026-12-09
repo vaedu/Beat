@@ -15,9 +15,9 @@ import com.beat.pay.model.PayRule;
 import com.beat.pay.model.PricingPart;
 import com.beat.pay.model.RateInput;
 import com.beat.pay.util.PricingUtil;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -425,7 +425,7 @@ public class SyncPayloadValidator {
 		}
 		try {
 			return objectMapper.treeToValue(payload, type);
-		} catch (JsonProcessingException | IllegalArgumentException e) {
+		} catch (JacksonException | IllegalArgumentException e) {
 			log.warn("payload 解析失败 type={} cause={}", type.getSimpleName(), e.getMessage());
 			throw fail(ErrorCode.INVALID_PARAM, "payload 格式错误");   // 不把异常细节返回给客户端
 		}

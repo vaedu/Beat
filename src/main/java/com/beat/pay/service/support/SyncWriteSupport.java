@@ -15,9 +15,9 @@ import com.beat.pay.mapper.*;
 import com.beat.pay.model.EntityCounts;
 import com.beat.pay.model.PayRule;
 import com.beat.pay.util.IdUtils;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
@@ -102,7 +102,7 @@ public class SyncWriteSupport {
 		try {
 			// 序列化失败属于服务端异常，直接抛 IllegalStateException 让整条写操作回滚
 			log.setPayload(snapshot != null ? objectMapper.writeValueAsString(snapshot) : null);
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new IllegalStateException("变更日志序列化失败 changeId=" + change.getChangeId(), e);
 		}
 		syncChangeMapper.insert(log);
@@ -136,7 +136,7 @@ public class SyncWriteSupport {
 	/**
 	 * 将工作分段 DTO 转换为实体对象。
 	 * 分段 ID 使用客户端生成的 UUID（主键策略为 IdType.INPUT，不自动生成），
-	 * parts 字段由实体上的 JacksonTypeHandler 自动序列化为 JSON 存储。
+	 * parts 字段由实体上的 Jackson3TypeHandler 自动序列化为 JSON 存储。
 	 *
 	 * @param userId   用户 ID
 	 * @param recordId 所属记录 ID
@@ -153,7 +153,7 @@ public class SyncWriteSupport {
 		s.setEndAt(seg.getEndAt());
 		s.setDurationMs(seg.getDurationMs());
 		s.setEarnCents(seg.getEarnCents());
-		s.setParts(seg.getParts());  // JacksonTypeHandler 自动转 JSON
+		s.setParts(seg.getParts());  // Jackson3TypeHandler 自动转 JSON
 		return s;
 	}
 

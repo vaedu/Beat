@@ -8,7 +8,7 @@ import com.beat.pay.config.BizProperties;
 import com.beat.pay.entity.BeatSyncReceipt;
 import com.beat.pay.enums.ReceiptType;
 import com.beat.pay.mapper.BeatSyncReceiptMapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,7 +47,7 @@ class IdempotencyHelperTest {
     @Mock
     private BeatSyncReceiptMapper receiptMapper;
 
-    private final ObjectMapper om = new ObjectMapper();
+    private final JsonMapper om = new JsonMapper();
     private IdempotencyHelper helper;
 
     @BeforeAll

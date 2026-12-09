@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler;
 import com.beat.pay.enums.Shift;
 import com.beat.pay.enums.WorkSource;
 import com.beat.pay.model.PayRule;
@@ -44,7 +44,7 @@ public class BeatWorkRecord extends SyncEntity {
     private Shift shift;
 
     /** 标签 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private List<String> tags;
 
     /** 备注 */
@@ -60,6 +60,6 @@ public class BeatWorkRecord extends SyncEntity {
     private String conflictOf;
 
     /** 计薪规则快照 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private PayRule ruleSnapshot;
 }

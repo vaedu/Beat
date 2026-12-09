@@ -19,10 +19,8 @@ import com.beat.pay.enums.SyncOp;
 import com.beat.pay.model.PayRule;
 import com.beat.pay.model.PricingPart;
 import com.beat.pay.enums.RateType;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.validation.Validation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,9 +46,7 @@ class SyncPayloadValidatorTest {
     private static final long HOUR = 3_600_000L;
     private static final long DAY = 24 * HOUR;
 
-    private final ObjectMapper om = new ObjectMapper()
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-            .registerModule(new JavaTimeModule());
+    private final JsonMapper om = new JsonMapper();
     private SyncPayloadValidator validator;
 
     @BeforeEach

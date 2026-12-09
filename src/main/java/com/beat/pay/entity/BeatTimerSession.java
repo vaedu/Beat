@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler;
 import com.beat.pay.enums.TimerStatus;
 import com.beat.pay.model.PayRule;
 import com.beat.pay.model.TimerSegmentData;
@@ -38,7 +38,7 @@ public class BeatTimerSession extends BaseEntity {
     private Long endedAt;
 
     /** 分段 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private List<TimerSegmentData> segments;
 
     /** 会话所属设备 */
@@ -51,7 +51,7 @@ public class BeatTimerSession extends BaseEntity {
     private String lastOperatorDeviceId;
 
     /** 计薪规则快照 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    @TableField(typeHandler = Jackson3TypeHandler.class)
     private PayRule ruleSnapshot;
 
     /** 版本号 */

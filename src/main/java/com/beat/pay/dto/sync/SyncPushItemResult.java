@@ -3,7 +3,7 @@ package com.beat.pay.dto.sync;
 import com.beat.pay.enums.EntityType;
 import com.beat.pay.enums.PushStatus;
 import com.beat.pay.enums.Resolution;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import lombok.Data;
 
 /** Push 单条结果 */
