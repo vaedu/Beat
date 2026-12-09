@@ -440,7 +440,7 @@ public class SyncServiceImpl implements SyncService {
 		}
 		// G 整体接受；H 先做字段级合并，得到目标状态
 		boolean fastPath = change.getBaseVersion().equals(current.getVersion());
-		BeatUserSettings target = fastPath ? syncWriteSupport.buildSettings(dto) : mergeSettings(current, dto, change);
+		BeatUserSettings target = fastPath ? mergeSent(current, dto, change) : mergeSettings(current, dto, change);
 		int newVersion = current.getVersion() + 1;
 		// 为防止某些字段在客户端不传的时候为null导致服务器错误
 		if (target.getTimerReminderMinutes() == null) target.setTimerReminderMinutes(current.getTimerReminderMinutes());
@@ -500,6 +500,9 @@ public class SyncServiceImpl implements SyncService {
 			mergedTimes.putAll(current.getFieldUpdatedAt());
 		}
 		for (String unit : SETTINGS_MERGE_UNITS) {
+			if (!sent(change, unit)) {
+				continue;
+			}
 			long clientTime = fieldTime(dto.getFieldUpdatedAt(), unit, change.getClientUpdatedAt());
 			long serverTime = fieldTime(current.getFieldUpdatedAt(), unit, current.getClientUpdatedAt());
 			if (clientTime > serverTime) {
@@ -510,7 +513,16 @@ public class SyncServiceImpl implements SyncService {
 		merged.setFieldUpdatedAt(mergedTimes);
 		return merged;
 	}
-
+	/** fastPath：以服务端当前值为底，只覆盖客户端传了的合并单位 */
+	private BeatUserSettings mergeSent(BeatUserSettings current, SettingsDTO dto, SyncChange change) {
+		BeatUserSettings target = BeanUtil.copyProperties(current, BeatUserSettings.class);
+		for (String unit : SETTINGS_MERGE_UNITS) {
+			if (sent(change, unit)) {
+				applyClientUnit(target, dto, unit);
+			}
+		}
+		return target;
+	}
 	/**
 	 * 读取某个合并单位的最后修改时间：
 	 * 优先取字段级时间戳，没有则回退整体时间戳，再没有为 0。
@@ -806,6 +818,10 @@ public class SyncServiceImpl implements SyncService {
 				.set(SysUser::getSyncConsentVersion, null)
 				.set(SysUser::getSyncConsentRevokedAt, now)
 				.set(SysUser::getUpdatedAt, now));
+	}
+	// 判断客户端这一项有没有传（显式传 null 也算传了，用来清空）
+	private boolean sent(SyncChange change, String unit) {
+		return change.getPayload() != null && change.getPayload().has(unit);
 	}
 
 	/**
