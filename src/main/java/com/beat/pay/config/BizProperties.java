@@ -14,6 +14,8 @@ public class BizProperties {
     private Migration migration = new Migration();
     private Idempotency idempotency = new Idempotency();
     private Consent consent = new Consent();
+    private Exchange exchange = new Exchange();
+    private Config config = new Config();
 
     @Data
     public static class Sync {
@@ -58,5 +60,29 @@ public class BizProperties {
     public static class Idempotency {
         /** 幂等记录保留天数（≥7） */
         private int retentionDays = 7;
+    }
+
+    /** 二期：汇率换算（TOOL-017a） */
+    @Data
+    public static class Exchange {
+        private boolean enabled = true;
+        private String baseCurrency = "CNY";
+        private String frankfurterUrl;
+        private String eraUrlTemplate;
+        private String eraApiKey;
+        private int tableTtlHours = 48;
+        private int eraCacheTtlHours = 24;
+        private int eraMonthlyQuota = 1500;
+        private int eraQuotaGuard = 1300;
+        /** 最小换算金额（0 表示不限制） */
+        private java.math.BigDecimal minAmount = java.math.BigDecimal.ZERO;
+        private String refreshCron;
+        private java.util.List<String> prewarmBases = new java.util.ArrayList<>();
+    }
+
+    /** 二期：配置数据下发 */
+    @Data
+    public static class Config {
+        private String holidaysDataVersion = "";
     }
 }

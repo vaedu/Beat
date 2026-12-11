@@ -12,6 +12,13 @@ spring:
     password: ${DB_PASSWORD:}
     hikari:
       maximum-pool-size: 10        # 2C4G 服务器与其他服务共用，别开太大
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DB:0}
+      timeout: 2000ms
   jackson:
     default-property-inclusion: always      # 响应保留 null 字段，与接口文档示例一致
     deserialization:
@@ -68,3 +75,18 @@ beat:
       retention-days: 7
     consent:
       current-policy-version: "1.0"   # 隐私政策升级时同步修改，用户需重新同意
+    exchange:                         # 二期 TOOL-017a
+      enabled: true
+      base-currency: CNY
+      frankfurter-url: ${FRANKFURTER_URL:https://api.frankfurter.dev/v1/latest}   # 上线前核对官方文档的路径
+      era-url-template: ${ERA_URL:https://v6.exchangerate-api.com/v6/%s/latest/%s}  # %s=key, %s=base
+      era-api-key: ${ERA_API_KEY:}      # 仅环境变量，不入库
+      table-ttl-hours: 48
+      era-cache-ttl-hours: 24
+      era-monthly-quota: 1500           # 免费档额度
+      era-quota-guard: 1400             # 达到后停止调用上游，客户端降级为本地交叉汇率
+      min-amount: 0                     # 最小换算金额；ExchangeRate-API 邮件回复不允许 amount=1 时调高，并配合取整
+      refresh-cron: "0 15 */6 * * *"
+      prewarm-bases: [USD, EUR, JPY, HKD, GBP]
+    config:
+      holidays-data-version: ""         # 节假日数据版本，随 beat_holiday 导入更新

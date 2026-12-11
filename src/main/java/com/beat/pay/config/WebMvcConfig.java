@@ -23,7 +23,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         // 云同步同意校验：业务数据接口必须已同意；账号管理与同意/清除接口不受限（PRV-010）
         registry.addInterceptor(consentInterceptor)
                 .addPathPatterns("/sync/**", "/migrations/**", "/timer/**", "/settings", "/work-records/**",
-                        "/goals", "/schedules", "/payrolls", "/notifications", "/devices/**")
+                        "/goals", "/schedules", "/payrolls", "/notifications", "/devices/**",
+                        "/stats/**", "/backup/**")  // 二期：统计对账、云端备份导出属业务数据，需同意
                 .excludePathPatterns("/sync/consent", "/sync/data");
     }
 }

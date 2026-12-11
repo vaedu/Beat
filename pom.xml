@@ -93,6 +93,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- 二期：汇率缓存与额度计数（TOOL-017a） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
         <!-- Boot 4 模块化拆分：RestTemplateBuilder 及其自动配置移到 spring-boot-restclient，需显式引入 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
