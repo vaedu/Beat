@@ -3,24 +3,25 @@ package com.beat.pay.client;
 import com.beat.pay.common.BizException;
 import com.beat.pay.common.ErrorCode;
 import com.beat.pay.config.HuaweiProperties;
-import jakarta.annotation.Resource;
+import com.beat.pay.dto.auth.HuaweiTokenResponse;
+import com.beat.pay.dto.auth.HuaweiUserInfoResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.HttpStatusCodeException;
-import java.util.Map;
 
-@Component
+import java.util.Arrays;
+import java.util.List;
+
 @Slf4j
+@Component
 @RequiredArgsConstructor
 public class HuaweiAccountClientImpl implements HuaweiAccountClient {
-
-	@Resource
-	private RestTemplate restTemplate;
+	private final RestClient restClient;
 	private final HuaweiProperties props;
 
 	@Override
@@ -34,48 +35,56 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 			params.add("client_secret", props.getClientSecret());
 			params.add("grant_type", "authorization_code");
 			params.add("code", authorizationCode);
-			ResponseEntity<Map> response = restTemplate.postForEntity(props.getTokenUrl(),
-					new HttpEntity<>(params, tokenHeaders), Map.class);
-			Map<String, Object> body = response.getBody();
+			ResponseEntity<HuaweiTokenResponse> response = restClient.post()
+					.uri(props.getTokenUrl())
+					.contentType(MediaType.APPLICATION_FORM_URLENCODED)
+					.body(params)
+					.retrieve()
+					.toEntity(HuaweiTokenResponse.class);
+			HuaweiTokenResponse body = response.getBody();
 			if (!response.getStatusCode().is2xxSuccessful() || body == null
-					|| body.containsKey("error") || body.get("access_token") == null) {
+					|| body.getError() != null || body.getAccessToken() == null) {
 				// 只打印字段名，不打印字段值（值里可能有 Token）
 				log.warn("华为换取令牌失败 status={} 响应字段={}", response.getStatusCode(),
-						body == null ? null : body.keySet());
+						body == null ? null : List.of(body.getAccessToken(), body.getError(), body.getExpiresIn()));
 				throw new BizException(ErrorCode.HUAWEI_AUTH_FAILED);
 			}
-			String accessToken = body.get("access_token").toString();
-
+			String accessToken = body.getAccessToken();
 			// 2) 用 Access Token 换取用户信息
 			// 再加一个 "Authorization: Basic <令牌>" 请求头既不规范，也可能让华为拒绝请求
-			HttpHeaders infoHeaders = new HttpHeaders();
-			infoHeaders.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 			MultiValueMap<String, String> infoParams = new LinkedMultiValueMap<>();
 			infoParams.add("access_token", accessToken);
 			infoParams.add("getNickName", "1");        // 获取昵称
 			infoParams.add("headPictureURL", "1");     // 获取头像
-			ResponseEntity<Map> infoResponse = restTemplate.postForEntity(props.getUserInfoUrl(),
-					new HttpEntity<>(infoParams, infoHeaders), Map.class);
-			Map<String, Object> infoBody = infoResponse.getBody();
+			log.info("华为换取用户信息参数{}",infoParams);
+			ResponseEntity<HuaweiUserInfoResponse> infoResponse = restClient.post()
+					.uri(props.getUserInfoUrl())
+					.contentType(MediaType.APPLICATION_FORM_URLENCODED)
+					.body(infoParams)
+					.retrieve()
+					.toEntity(HuaweiUserInfoResponse.class);
+			HuaweiUserInfoResponse infoBody = infoResponse.getBody();
+
 			if (!infoResponse.getStatusCode().is2xxSuccessful() || infoBody == null
-					|| infoBody.containsKey("error")) {
+					|| infoBody.getError() != null) {
 				log.warn("华为取用户信息失败 status={} 响应字段={}", infoResponse.getStatusCode(),
-						infoBody == null ? null : infoBody.keySet());
+						infoBody == null ? null : Arrays.asList(infoBody.getUnseName(), infoBody.getError(),
+								infoBody.getHeadPictureUrl(), infoBody.getUnionId(), infoBody.getOpenId()));
 				throw new BizException(ErrorCode.HUAWEI_AUTH_FAILED);
 			}
-			log.info("华为用户信息返回字段: {}", infoBody.keySet());
+			List<String> list = List.of(infoBody.getUnseName(),
+					infoBody.getHeadPictureUrl(), infoBody.getUnionId(), infoBody.getOpenId());
 			// 昵称、头像可能没有（没授权 profile 时），取不到就是 null，不能直接 .toString()
-			String unionId = text(infoBody, "unionID", "unionId");
-			String openId = text(infoBody, "openID", "openId");
+			String unionId = infoBody.getUnionId();
+			String openId = infoBody.getUnionId();
 			if (unionId == null) {
-				// 需求附录 D.2：默认授权范围下 UnionID 是否一定返回属于待实测项
-				log.warn("华为用户信息中没有 unionID，响应字段: {}", infoBody.keySet());
+				log.warn("华为用户信息中没有 unionID，响应字段: {}", list);
 				throw new BizException(ErrorCode.HUAWEI_AUTH_FAILED);
 			}
-			String displayName = text(infoBody, "displayName");
-			String headPictureUrl = text(infoBody, "headPictureURL");
-			log.info("华为用户信息返回 displayName={}, headPictureURL={}", displayName, headPictureUrl);
-			return new HuaweiIdentity(unionId, openId, displayName, headPictureUrl);
+			String unseName = infoBody.getUnseName();
+			String headPictureUrl = infoBody.getHeadPictureUrl();
+			log.info("华为用户信息返回 displayName={}, headPictureURL={}", unseName, headPictureUrl);
+			return new HuaweiIdentity(unionId, openId, unseName, headPictureUrl);
 
 		} catch (BizException e) {
 			throw e;
@@ -90,14 +99,4 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 		}
 	}
 
-	/** 按候选键依次取值；缺失或为空串返回 null，不会空指针 */
-	private static String text(Map<String, Object> map, String... keys) {
-		for (String k : keys) {
-			Object v = map.get(k);
-			if (v != null && !v.toString().isBlank()) {
-				return v.toString();
-			}
-		}
-		return null;
-	}
 }
