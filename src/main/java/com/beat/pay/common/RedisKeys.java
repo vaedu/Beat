@@ -11,4 +11,9 @@ public final class RedisKeys {
     public static String fxEra(String base, java.time.LocalDate utcDate) { return "fx:era:" + base + ":" + utcDate; }
     /** ExchangeRate-API 月度调用计数 */
     public static String fxEraQuota(YearMonth ym) { return "fx:era:quota:" + ym; }
+
+    /** 免登录公开接口：按 IP 的分钟窗口计数（group：config / exchange） */
+    public static String rateLimit(String group, String ip, long minuteBucket) {
+        return "rl:" + group + ":" + ip + ":" + minuteBucket;
+    }
 }

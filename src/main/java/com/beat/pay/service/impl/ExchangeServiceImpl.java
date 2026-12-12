@@ -16,7 +16,7 @@ public class ExchangeServiceImpl implements ExchangeService {
     }
 
     @Override
-    public ExchangeResultVO convert(Long userId, ExchangeQuery query) {
+    public ExchangeResultVO convert(ExchangeQuery query) {
         // TODO: API-TOL-01（需求：TOOL-017a）
         throw new UnsupportedOperationException("TODO: API-TOL-01");
     }

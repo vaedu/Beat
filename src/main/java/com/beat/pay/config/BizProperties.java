@@ -16,6 +16,7 @@ public class BizProperties {
     private Consent consent = new Consent();
     private Exchange exchange = new Exchange();
     private Config config = new Config();
+    private RateLimit rateLimit = new RateLimit();
 
     @Data
     public static class Sync {
@@ -84,5 +85,15 @@ public class BizProperties {
     @Data
     public static class Config {
         private String holidaysDataVersion = "";
+    }
+
+    /** 二期：免登录公开接口按 IP 限流（固定窗口，每分钟） */
+    @Data
+    public static class RateLimit {
+        private boolean enabled = true;
+        /** 节假日、汇率表：每 IP 每分钟次数 */
+        private int configPerMinute = 60;
+        /** 汇率换算：每 IP 每分钟次数 */
+        private int exchangePerMinute = 30;
     }
 }

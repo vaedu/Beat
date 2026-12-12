@@ -9,11 +9,13 @@ import com.beat.pay.service.ExchangeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 二期：配置数据下发（不含个人数据，无需云同步同意） */
+/** 二期：配置数据下发（不含个人数据，无需云同步同意）；节假日、汇率表免登录（见 WebMvcConfig），城市数据需登录 */
 @RestController
+@RequestMapping("/v2")
 @RequiredArgsConstructor
 public class ConfigController {
 
