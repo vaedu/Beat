@@ -1,7 +1,7 @@
 server:
   port: 8080
   servlet:
-    context-path: /api/v1          # 接口前缀；控制器路径不含此前缀
+    context-path: /api             # 接口前缀；版本段（/v1、/v2）写在控制器类上
 
 spring:
   application:
@@ -75,6 +75,10 @@ beat:
       retention-days: 7
     consent:
       current-policy-version: "1.0"   # 隐私政策升级时同步修改，用户需重新同意
+    rate-limit:                       # 二期：免登录公开接口按 IP 限流（每分钟）
+      enabled: true
+      config-per-minute: 60           # 节假日、汇率表
+      exchange-per-minute: 30         # 汇率换算
     exchange:                         # 二期 TOOL-017a
       enabled: true
       base-currency: CNY

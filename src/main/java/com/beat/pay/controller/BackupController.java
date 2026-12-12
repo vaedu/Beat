@@ -6,9 +6,11 @@ import com.beat.pay.security.UserContext;
 import com.beat.pay.service.BackupService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@RequestMapping("/v2")
 @RequiredArgsConstructor
 public class BackupController {
 
