@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 public class FrankfurterClient implements ExchangeRateSource {
 
     @Override
-    public Snapshot fetch(String base) {
+    public String fetchRaw(String base) {
         // TODO: 请求汇率Ex
         throw new UnsupportedOperationException("请求汇率Ex");
     }

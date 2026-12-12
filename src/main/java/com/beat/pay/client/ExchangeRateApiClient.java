@@ -15,9 +15,10 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ExchangeRateApiClient implements ExchangeRateSource {
 
+
 	@Override
-	public Snapshot fetch(String base) {
-        // TODO: 请求汇率Ex
+	public String fetchRaw(String base) {
+		// TODO: 请求汇率Ex
 		throw new UnsupportedOperationException("请求汇率Ex");
 	}
 }
