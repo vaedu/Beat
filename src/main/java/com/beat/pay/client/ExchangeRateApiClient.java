@@ -17,7 +17,7 @@ public class ExchangeRateApiClient implements ExchangeRateSource {
 
 
 	@Override
-	public String fetchRaw(String base) {
+	public Snapshot fetch(String base) {
 		// TODO: 请求汇率Ex
 		throw new UnsupportedOperationException("请求汇率Ex");
 	}

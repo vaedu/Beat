@@ -75,6 +75,7 @@ public class BizProperties {
         private int eraCacheTtlHours = 24;
         private int eraMonthlyQuota = 1500;
         private int eraQuotaGuard = 1300;
+        private java.util.List<String> currencies = new java.util.ArrayList<>();
         /** 最小换算金额（0 表示不限制） */
         private java.math.BigDecimal minAmount = java.math.BigDecimal.ZERO;
         private String refreshCron;

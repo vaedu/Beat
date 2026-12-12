@@ -83,6 +83,7 @@ beat:
       enabled: true
       base-currency: CNY
       frankfurter-url: ${FRANKFURTER_URL:https://api.frankfurter.dev/v2/rates}   # 上线前核对官方文档的路径
+      currencies: [CNY, USD, EUR, JPY, GBP, HKD, TWD, KRW, SGD, AUD, CAD, CHF, NZD, THB, MYR, VND, IDR, PHP, INR, AED, SAR, RUB, TRY, BRL, MXN, ZAR, SEK, NOK, DKK, PLN]
       era-url-template: ${ERA_URL:https://v6.exchangerate-api.com/v6/%s/latest/%s}  # %s=key, %s=base
       era-api-key: ${ERA_API_KEY:}      # 仅环境变量，不入库
       table-ttl-hours: 48
@@ -90,7 +91,8 @@ beat:
       era-monthly-quota: 1500           # 免费档额度
       era-quota-guard: 1400             # 达到后停止调用上游，客户端降级为本地交叉汇率
       min-amount: 0                     # 最小换算金额；ExchangeRate-API 邮件回复不允许 amount=1 时调高，并配合取整
-      refresh-cron: "0 15 */6 * * *"
+      frankfurter-cron: "0 30 8,23 * * *"   # 取代原来的 refresh-cron
+      era-prewarm-cron: "0 40 8 * * *"
       prewarm-bases: [USD, EUR, JPY, HKD, GBP]
     config:
       holidays-data-version: ""         # 节假日数据版本，随 beat_holiday 导入更新
