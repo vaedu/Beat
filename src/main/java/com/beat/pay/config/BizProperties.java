@@ -3,6 +3,9 @@ package com.beat.pay.config;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** 业务规则参数（来自需求文档 10.17 定稿清单） */
 @Data
 @ConfigurationProperties(prefix = "beat.biz")
@@ -75,7 +78,7 @@ public class BizProperties {
         private int eraCacheTtlHours = 24;
         private int eraMonthlyQuota = 1500;
         private int eraQuotaGuard = 1300;
-        private java.util.List<String> currencies = new java.util.ArrayList<>();
+        private List<String> excludedCurrencies = new ArrayList<>();
         /** 最小换算金额（0 表示不限制） */
         private java.math.BigDecimal minAmount = java.math.BigDecimal.ZERO;
         private String refreshCron;

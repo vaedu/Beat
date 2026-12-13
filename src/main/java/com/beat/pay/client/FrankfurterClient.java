@@ -5,7 +5,6 @@ import com.beat.pay.config.BizProperties;
 import com.beat.pay.dto.exchange.upstream.FrankfurterRate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -41,16 +40,16 @@ public class FrankfurterClient implements ExchangeRateSource {
 		} catch (RestClientException e) {
 			throw new IllegalStateException("Frankfurter 请求失败", e);
 		}
-		return toSnapshot(list, base, exchange.getCurrencies());
+		return toSnapshot(list, base, exchange.getExcludedCurrencies());
 	}
 
-	static Snapshot toSnapshot(List<FrankfurterRate> list, String base, Collection<String> allowed) {
+	static Snapshot toSnapshot(List<FrankfurterRate> list, String base, Collection<String> excluded) {
 		if (list == null || list.isEmpty()) throw new IllegalStateException("Frankfurter 返回为空");
 		Map<String, BigDecimal> rates = new TreeMap<>();
 		String rateDate = null;
 		for (FrankfurterRate r : list) {
 			if (r.rate() == null || r.quote() == null || r.date() == null) continue;
-			if (!allowed.isEmpty() && !allowed.contains(r.quote())) continue;   // 白名单为空则不过滤
+			if (!excluded.isEmpty() && excluded.contains(r.quote())) continue;   // 黑名单为空则不过滤
 			rates.put(r.quote(), r.rate());
 			if (rateDate == null || r.date().compareTo(rateDate) > 0) rateDate = r.date();
 		}
