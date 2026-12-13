@@ -66,7 +66,13 @@ public class BizProperties {
         private int retentionDays = 7;
     }
 
-    /** 二期：汇率换算（TOOL-017a） */
+    /**
+     * 汇率换算功能的业务配置项集合。
+     * 用于集中维护汇率数据源、缓存有效期、配额保护、币种过滤、金额限制、
+     * 定时刷新与预热等相关参数。
+     * 该配置作为 {@code beat.biz.exchange} 下的嵌套配置使用，供汇率表查询与
+     * 汇率换算相关接口读取，以控制功能启停、默认基准币种和外部服务访问策略。
+     */
     @Data
     public static class Exchange {
         private boolean enabled = true;
