@@ -18,7 +18,7 @@ public class BizProperties {
     private Idempotency idempotency = new Idempotency();
     private Consent consent = new Consent();
     private Exchange exchange = new Exchange();
-    private Config config = new Config();
+    private Holiday holiday = new Holiday();
     private RateLimit rateLimit = new RateLimit();
 
     @Data
@@ -91,10 +91,15 @@ public class BizProperties {
         private java.util.List<String> prewarmBases = new java.util.ArrayList<>();
     }
 
-    /** 二期：配置数据下发 */
+    /** 二期 CFG-003 节假日同步：holiday-cn → GitHub Actions → OBS → beat_holiday */
     @Data
-    public static class Config {
-        private String holidaysDataVersion = "";
+    public static class Holiday {
+        /** 同步任务总开关；业务实现完成前保持 false */
+        private boolean syncEnabled = false;
+        /** OBS 上节假日文件的对象键前缀，文件为 {前缀}{年}.json */
+        private String obsKeyPrefix = "holiday/";
+        /** 接口返回的 source */
+        private String source = "holiday-cn";
     }
 
     /** 二期：免登录公开接口按 IP 限流（固定窗口，每分钟） */

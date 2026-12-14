@@ -102,8 +102,11 @@ beat:
       frankfurter-cron: "0 30 8,23 * * *"   # 取代原来的 refresh-cron
       era-prewarm-cron: "0 40 8 * * *"
       prewarm-bases: [USD, EUR, JPY, HKD, GBP]
-    config:
-      holidays-data-version: ""         # 节假日数据版本，随 beat_holiday 导入更新
+    holiday:                          # 二期 CFG-003：holiday-cn → GitHub Actions → OBS → beat_holiday
+      sync-enabled: false             # 同步任务总开关；业务实现完成后改为 true
+      obs-key-prefix: holiday/        # OBS 对象键前缀，文件为 holiday/{年}.json
+      source: holiday-cn              # 接口返回的 source
+      sync-cron: "0 30 5 * * *"       # 北京时间 05:30，晚于 GitHub Actions 的 04:17
 huawei:
   obs:
     endpoint: https://obs.cn-south-1.myhuaweicloud.com
