@@ -24,6 +24,14 @@ spring:
     deserialization:
       fail-on-unknown-properties: false     # 向后兼容：忽略未知字段
     time-zone: UTC
+  servlet:
+    multipart:
+      # 最大文件大小
+      max-file-size: 5MB
+      # 最大请求大小（包含文件和表单）
+      max-request-size: 20MB
+  profiles:
+    active: dev
 management:
   endpoints:
     web:

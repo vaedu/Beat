@@ -1,19 +1,26 @@
 package com.beat.pay.util;
 
+import com.beat.pay.common.BizException;
 import com.beat.pay.common.EmptyFileException;
 import com.beat.pay.common.EmptyFileNameException;
 import com.beat.pay.common.ErrorCode;
 import com.beat.pay.config.HuaweiOBSProperties;
 import com.obs.services.ObsClient;
 import com.obs.services.exception.ObsException;
+import com.obs.services.model.ObjectMetadata;
+import com.obs.services.model.ObsObject;
 import com.obs.services.model.PutObjectRequest;
-import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -21,79 +28,87 @@ import java.util.UUID;
  */
 @Slf4j
 @Component
-@AllArgsConstructor
-public class HuaweiOBSOperator {
+public class HuaweiOBSOperator implements DisposableBean {
+	private final HuaweiOBSProperties props;
+	private final ObsClient obsClient;     // 线程安全，全应用共用一个
 
-	private HuaweiOBSProperties huaweiOBSProperties;
+	public HuaweiOBSOperator(HuaweiOBSProperties props) {
+		this.props = props;
+		this.obsClient = new ObsClient(props.getAk(), props.getSk(), props.getEndpoint());
+	}
 
-	/**
-	 * 上传文件到华为OBS存储服务
-	 *
-	 * @param content 文件的字节数组
-	 * @param originalFilename 文件的原始名称
-	 * @return 返回文件在OBS中的访问URL
-	 * @throws RuntimeException 如果上传过程中发生异常
-	 */
+	@Override
+	public void destroy() throws IOException {
+		obsClient.close();
+	}
+
+	/** 随机文件名上传（反馈截图等用户文件） */
 	public String upload(byte[] content, String originalFilename) {
-
-		// 参数验证
-		if (content == null || content.length == 0) {
-			throw new EmptyFileException(ErrorCode.ATTACHMENT_INVALID,"文件内容不能为空");
+		requireContent(content);
+		if (originalFilename == null || originalFilename.isBlank()) {
+			throw new EmptyFileNameException(ErrorCode.ATTACHMENT_INVALID, "文件名不能为空");
 		}
-
-		if (originalFilename == null || originalFilename.trim().isEmpty()) {
-			throw new EmptyFileNameException(ErrorCode.ATTACHMENT_INVALID,"文件名不能为空");
+		int dot = originalFilename.lastIndexOf('.');
+		if (dot < 0 || dot == originalFilename.length() - 1) {
+			throw new EmptyFileNameException(ErrorCode.ATTACHMENT_INVALID, "文件名缺少扩展名");
 		}
-		String ak = huaweiOBSProperties.getAk();
-		String sk = huaweiOBSProperties.getSk();
-		String endpoint = huaweiOBSProperties.getEndpoint();
-		String bucketName = huaweiOBSProperties.getBucketName();
+		String ext = originalFilename.substring(dot).toLowerCase(Locale.ROOT);
+		String objectKey = "feedback/" + LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy/MM"))
+				+ "/" + UUID.randomUUID() + ext;
+		put(objectKey, content, null);
+		return buildObjectUrl(objectKey);
+	}
 
-		// 生成对象存储路径：按日期分组
-		String dir = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy/MM"));
+	/** 固定 key 上传（覆盖写），用于节假日这类需要稳定地址的公开数据 */
+	public String putObject(String objectKey, byte[] content, String contentType) {
+		requireContent(content);
+		put(objectKey, content, contentType);
+		return buildObjectUrl(objectKey);
+	}
 
-		// 生成不重复的文件名（UUID + 原始后缀）
-		String newFileName = UUID.randomUUID() + originalFilename.substring(originalFilename.lastIndexOf("."));
-		String objectKey = dir + "/" + newFileName;
-
+	/** 读取对象内容；对象不存在返回 empty */
+	public Optional<byte[]> getObject(String objectKey) {
 		try {
-			// 使用try-with-resources自动关闭OBS客户端连接
-			try (ObsClient obsClient = new ObsClient(ak, sk, endpoint)) {
-				// 构建上传请求
-				PutObjectRequest request = new PutObjectRequest();
-				request.setBucketName(bucketName);
-				request.setObjectKey(objectKey);
-				// 使用ByteArrayInputStream传递文件内容
-				request.setInput(new ByteArrayInputStream(content));
-
-				// 执行上传
-				obsClient.putObject(request);
-
-				log.info("文件上传成功 - bucketName: {}, objectKey: {}", bucketName, objectKey);
+			ObsObject obj = obsClient.getObject(props.getBucketName(), objectKey);
+			try (InputStream in = obj.getObjectContent()) {
+				return Optional.of(in.readAllBytes());
 			}
-
-			// 返回文件的访问URL
-			return buildObjectUrl(objectKey);
-
 		} catch (ObsException e) {
-			log.error("OBS服务上传文件失败 - objectKey: {}, errorCode: {}, errorMessage: {}",
-					objectKey, e.getErrorCode(), e.getErrorMessage(), e);
-			throw new ObsException("文件上传失败，请稍后重试", e);
-		} catch (Exception e) {
-			log.error("上传文件时发生异常 - objectKey: {}", objectKey, e);
-			throw new ObsException("文件处理失败，请稍后重试", e);
+			if (e.getResponseCode() == 404) return Optional.empty();
+			log.error("OBS 读取失败 objectKey={} errorCode={}", objectKey, e.getErrorCode(), e);
+			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
+		} catch (IOException e) {
+			log.error("OBS 读取失败 objectKey={}", objectKey, e);
+			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
 	}
 
-	/**
-	 * 构建文件的完整访问URL
-	 *
-	 * @param objectKey 对象名称
-	 * @return 完整的访问URL
-	 */
+	private void put(String objectKey, byte[] content, String contentType) {
+		PutObjectRequest request = new PutObjectRequest(
+				props.getBucketName(), objectKey, new ByteArrayInputStream(content));
+		if (contentType != null) {
+			ObjectMetadata meta = new ObjectMetadata();
+			meta.setContentType(contentType);
+			request.setMetadata(meta);
+		}
+		try {
+			obsClient.putObject(request);
+			log.info("OBS 上传成功 objectKey={}", objectKey);
+		} catch (ObsException e) {
+			log.error("OBS 上传失败 objectKey={} errorCode={} errorMessage={}",
+					objectKey, e.getErrorCode(), e.getErrorMessage(), e);
+			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);   // 不把桶名、地址暴露给客户端
+		}
+	}
+
+	private static void requireContent(byte[] content) {
+		if (content == null || content.length == 0) {
+			throw new EmptyFileException(ErrorCode.ATTACHMENT_INVALID, "文件内容不能为空");
+		}
+	}
+
 	private String buildObjectUrl(String objectKey) {
-		// 使用自定义域名（CNAME）返回URL
-		return huaweiOBSProperties.getCustomDomain() + "/" + objectKey;
+		return props.getCustomDomain() + "/" + objectKey;
 	}
 
 
