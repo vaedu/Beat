@@ -1,0 +1,35 @@
+name: 同步节假日数据到 OBS
+
+on:
+  schedule:
+    - cron: "17 20 * * *"   # UTC 20:17 = 北京时间次日 04:17；避开整点，减少 GitHub 高峰排队
+  workflow_dispatch:         # 支持在 Actions 页面手动运行
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-holiday
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装华为 OBS Python SDK
+        run: pip install esdk-obs-python==3.26.6
+
+      - name: 同步 holiday-cn 数据
+        env:
+          OBS_AK: ${{ secrets.OBS_AK }}
+          OBS_SK: ${{ secrets.OBS_SK }}
+          OBS_ENDPOINT: ${{ vars.OBS_ENDPOINT }}
+          OBS_BUCKET: ${{ vars.OBS_BUCKET }}
+        run: python scripts/sync_holiday.py
