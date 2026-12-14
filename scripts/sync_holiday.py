@@ -9,6 +9,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import certifi
 from datetime import datetime, timedelta, timezone
 
 UPSTREAM = os.environ.get(
@@ -254,7 +255,7 @@ def main():
         access_key_id=os.environ["OBS_AK"],
         secret_access_key=os.environ["OBS_SK"],
         server=os.environ["OBS_ENDPOINT"],
-        ssl_verify=True
+        ssl_verify=certifi.where()
     )
 
     log("[OBS] OBS 客户端初始化完成")

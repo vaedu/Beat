@@ -24,7 +24,12 @@ jobs:
           python-version: "3.12"
 
       - name: 安装华为 OBS Python SDK
-        run: pip install esdk-obs-python==3.26.6
+        run: | 
+            sudo apt-get update
+            sudo apt-get install -y ca-certificates
+            sudo update-ca-certificates
+            pip install --upgrade certifi
+            pip install esdk-obs-python==3.26.6
 
       - name: 同步 holiday-cn 数据
         env:
