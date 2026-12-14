@@ -96,3 +96,10 @@ beat:
       prewarm-bases: [USD, EUR, JPY, HKD, GBP]
     config:
       holidays-data-version: ""         # 节假日数据版本，随 beat_holiday 导入更新
+huawei:
+  obs:
+    endpoint: https://obs.cn-south-1.myhuaweicloud.com
+    bucketName: vaedu-obs
+    customDomain: https://image.vaedu.top
+    ak: ${HUAWEI_OBS_AK}
+    sk: ${HUAWEI_OBS_SK}
