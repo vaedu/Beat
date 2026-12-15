@@ -1,5 +1,6 @@
 package com.beat.pay.dto.config;
 
+import com.beat.pay.enums.HolidayType;
 import java.time.LocalDate;
 import lombok.Data;
 
@@ -7,7 +8,6 @@ import lombok.Data;
 @Data
 public class HolidayDay {
     private LocalDate date;
-    /** HOLIDAY / MAKEUP_WORKDAY */
-    private String type;
+    private HolidayType type;
     private String name;
 }
