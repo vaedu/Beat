@@ -9,5 +9,4 @@ public class CityBenchmarkVO {
     private String cityName;
     private Long avgMonthlySalaryCents;
     private Long livingCostCents;
-    private Long commuteCostCents;
 }
