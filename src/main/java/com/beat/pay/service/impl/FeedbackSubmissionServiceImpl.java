@@ -1,17 +1,34 @@
 package com.beat.pay.service.impl;
 
+import com.beat.pay.config.BizProperties;
 import com.beat.pay.dto.feedback.FeedbackSubmitRequest;
 import com.beat.pay.dto.feedback.FeedbackSubmitVO;
 import com.beat.pay.service.FeedbackSubmissionService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
 @Service
+@RequiredArgsConstructor
 public class FeedbackSubmissionServiceImpl implements FeedbackSubmissionService {
+	private final JavaMailSender mailSender;
+	private final BizProperties biz;
 
-    @Override
-    public FeedbackSubmitVO submit(Long userId, FeedbackSubmitRequest request) {
-        // TODO API-FBK-02：检查 mailEnabled 与 SMTP 配置；读取用户信息及该用户 feedbackId 对应的附件；
-        // 组装邮件正文和附件链接并发送；发送成功后返回 feedbackId 与 submittedAt。
-        throw new UnsupportedOperationException("TODO: API-FBK-02 feedback SMTP submission");
-    }
+	@Override
+	public FeedbackSubmitVO submit(Long userId, FeedbackSubmitRequest request) {
+		BizProperties.Smtp smtp = biz.getFeedback().getSmtp();
+		String[] toArr = smtp.getTo().split(",");
+		SimpleMailMessage message = new SimpleMailMessage();
+		message.setFrom(smtp.getFrom());
+		message.setTo(toArr[0], toArr[1]);
+		String type = request.getType().getLabel();
+		message.setSubject("[Beat计薪] 意见反馈 - " + type);
+		String content = "[反馈类型]" + type + "\n" +
+				"[反馈编号]" + request.getFeedbackId() + "\n" +
+				"[反馈内容]" + request.getContent() + "\n";
+		message.setText(content);
+		mailSender.send(message);
+		return new FeedbackSubmitVO(request.getFeedbackId(), System.currentTimeMillis());
+	}
 }

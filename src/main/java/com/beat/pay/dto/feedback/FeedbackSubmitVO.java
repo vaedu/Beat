@@ -4,7 +4,6 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.Instant;
 
 /** API-FBK-02 提交反馈响应 */
 @Data
@@ -12,5 +11,5 @@ import java.time.Instant;
 @AllArgsConstructor
 public class FeedbackSubmitVO {
     private String feedbackId;
-    private Instant submittedAt;
+    private Long submittedAt;
 }

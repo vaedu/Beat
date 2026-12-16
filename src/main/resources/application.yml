@@ -32,6 +32,17 @@ spring:
       max-request-size: 20MB
   profiles:
     active: dev
+  mail:
+    host: ${FEEDBACK_SMTP_HOST:}
+    port: ${FEEDBACK_SMTP_PORT:587}
+    username: ${FEEDBACK_SMTP_USERNAME:}
+    password: ${FEEDBACK_SMTP_PASSWORD:}
+    properties:
+      "[mail.smtp.auth]": true
+      "[mail.smtp.starttls.enable]": true
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 10000
+      "[mail.smtp.writetimeout]": 10000
 management:
   endpoints:
     web:
