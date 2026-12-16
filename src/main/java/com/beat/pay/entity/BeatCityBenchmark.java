@@ -17,6 +17,5 @@ public class BeatCityBenchmark extends BaseEntity {
     private String cityName;
     private Long avgMonthlySalaryCents;
     private Long livingCostCents;
-    private Long commuteCostCents;
     private String dataVersion;
 }

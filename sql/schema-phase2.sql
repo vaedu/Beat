@@ -24,7 +24,6 @@ CREATE TABLE IF NOT EXISTS beat_city_benchmark (
   city_name                VARCHAR(50) NOT NULL,
   avg_monthly_salary_cents BIGINT      NOT NULL COMMENT '城市平均月薪（分）',
   living_cost_cents        BIGINT      NOT NULL COMMENT '月生活开销（分）',
-  commute_cost_cents       BIGINT      NOT NULL COMMENT '月通勤开销（分）',
   data_version             VARCHAR(32) NOT NULL,
   created_at               BIGINT      NOT NULL,
   updated_at               BIGINT      NOT NULL,

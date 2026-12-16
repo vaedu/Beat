@@ -24,7 +24,7 @@ public class FeedbackController {
     /** API-FBK-01（需求：EXP-009）；multipart 上传，限制类型与大小；需先更新隐私声明再上线 */
     @ResponseStatus(HttpStatus.CREATED)
     @PostMapping(value = "/feedback/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public Result<AttachmentVO> upload(@RequestParam(required = false) String feedbackId,
+    public Result<AttachmentVO> upload(@RequestParam String feedbackId,
                                        @RequestParam("file") MultipartFile file) {
         return Result.ok(attachmentService.upload(UserContext.userId(), feedbackId, file));
     }

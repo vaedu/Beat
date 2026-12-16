@@ -44,6 +44,27 @@ public class HuaweiOBSOperator implements DisposableBean {
 
 	/** 随机文件名上传（反馈截图等用户文件） */
 	public String upload(byte[] content, String originalFilename) {
+		return uploadWithBaseName(content, originalFilename, UUID.randomUUID().toString());
+	}
+
+	/** 带业务标识上传反馈附件；用户名由业务层提供，反馈编号为空时省略。 */
+	public String upload(byte[] content, String originalFilename, String username,
+	                     Long userId, String feedbackId) {
+		if (userId == null) {
+			throw new IllegalArgumentException("userId 不能为空");
+		}
+		StringBuilder baseName = new StringBuilder()
+				.append(safeFilenamePart(username, "unknown", 64))
+				.append('-').append(userId);
+		if (feedbackId != null && !feedbackId.isBlank()) {
+			baseName.append('-').append(safeFilenamePart(feedbackId, "feedback", 64));
+		}
+		// 同一反馈可能上传多个同扩展名附件，追加随机串避免 OBS 覆盖已有对象。
+		baseName.append('-').append(UUID.randomUUID());
+		return uploadWithBaseName(content, originalFilename, baseName.toString());
+	}
+
+	private String uploadWithBaseName(byte[] content, String originalFilename, String baseName) {
 		requireContent(content);
 		if (originalFilename == null || originalFilename.isBlank()) {
 			throw new EmptyFileNameException(ErrorCode.ATTACHMENT_INVALID, "文件名不能为空");
@@ -54,9 +75,19 @@ public class HuaweiOBSOperator implements DisposableBean {
 		}
 		String ext = originalFilename.substring(dot).toLowerCase(Locale.ROOT);
 		String objectKey = "feedback/" + LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy/MM"))
-				+ "/" + UUID.randomUUID() + ext;
+				+ "/" + baseName + ext;
 		put(objectKey, content, null);
 		return buildObjectUrl(objectKey);
+	}
+
+	private static String safeFilenamePart(String value, String fallback, int maxLength) {
+		if (value == null || value.isBlank()) return fallback;
+		String safe = value.trim()
+				.replaceAll("[^\\p{L}\\p{N}_-]", "_")
+				.replaceAll("_+", "_")
+				.replaceAll("^[-_]+|[-_]+$", "");
+		if (safe.isBlank()) return fallback;
+		return safe.substring(0, Math.min(safe.length(), maxLength));
 	}
 
 	/** 固定 key 上传（覆盖写），用于节假日这类需要稳定地址的公开数据 */
