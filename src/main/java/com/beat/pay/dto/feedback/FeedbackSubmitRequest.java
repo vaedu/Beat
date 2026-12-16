@@ -1,6 +1,8 @@
 package com.beat.pay.dto.feedback;
 
+import com.beat.pay.enums.FeedbackType;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -11,6 +13,9 @@ public class FeedbackSubmitRequest {
     @NotBlank
     @Size(max = 64)
     private String feedbackId;
+
+    @NotNull
+    private FeedbackType type;
 
     @NotBlank
     @Size(max = 5000)
