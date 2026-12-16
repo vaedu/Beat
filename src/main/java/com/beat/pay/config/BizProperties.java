@@ -20,6 +20,7 @@ public class BizProperties {
     private Exchange exchange = new Exchange();
     private Holiday holiday = new Holiday();
     private RateLimit rateLimit = new RateLimit();
+    private Feedback feedback = new Feedback();
 
     @Data
     public static class Sync {
@@ -110,5 +111,28 @@ public class BizProperties {
         private int configPerMinute = 60;
         /** 汇率换算：每 IP 每分钟次数 */
         private int exchangePerMinute = 30;
+    }
+
+    /** 反馈邮件配置；实际 SMTP 参数通过环境变量注入 */
+    @Data
+    public static class Feedback {
+        /** SMTP 配置完成并验证前保持关闭 */
+        private boolean mailEnabled = false;
+        private Smtp smtp = new Smtp();
+    }
+
+    @Data
+    public static class Smtp {
+        private String host;
+        private int port = 587;
+        private String username;
+        private String password;
+        private String from;
+        private String to;
+        private boolean auth = true;
+        private boolean starttlsEnabled = true;
+        private int connectionTimeoutMs = 5000;
+        private int readTimeoutMs = 10000;
+        private int writeTimeoutMs = 10000;
     }
 }

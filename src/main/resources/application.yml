@@ -107,6 +107,20 @@ beat:
       obs-key-prefix: holiday/        # OBS 对象键前缀，文件为 holiday/{年}.json
       source: holiday-cn              # 接口返回的 source
       sync-cron: "0 30 5 * * *"       # 北京时间 05:30，晚于 GitHub Actions 的 04:17
+    feedback:                         # 反馈邮件；SMTP 凭据只从环境变量读取
+      mail-enabled: false             # SMTP 配置并验证完成后再开启
+      smtp:
+        host: ${FEEDBACK_SMTP_HOST:}
+        port: ${FEEDBACK_SMTP_PORT:587}
+        username: ${FEEDBACK_SMTP_USERNAME:}
+        password: ${FEEDBACK_SMTP_PASSWORD:}
+        from: ${FEEDBACK_SMTP_FROM:}
+        to: ${FEEDBACK_MAIL_TO:}       # 反馈接收邮箱，禁止由客户端指定
+        auth: true
+        starttls-enabled: true
+        connection-timeout-ms: 5000
+        read-timeout-ms: 10000
+        write-timeout-ms: 10000
 huawei:
   obs:
     endpoint: https://obs.cn-south-1.myhuaweicloud.com
