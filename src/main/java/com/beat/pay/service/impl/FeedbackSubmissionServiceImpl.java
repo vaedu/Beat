@@ -26,7 +26,7 @@ public class FeedbackSubmissionServiceImpl implements FeedbackSubmissionService 
 		message.setSubject("[Beat计薪] 意见反馈 - " + type);
 		String content = "[反馈类型]" + type + "\n" +
 				"[反馈编号]" + request.getFeedbackId() + "\n" +
-				"[反馈内容]" + request.getContent() + "\n";
+				"[反馈内容]\n" + request.getContent() + "\n";
 		message.setText(content);
 		mailSender.send(message);
 		return new FeedbackSubmitVO(request.getFeedbackId(), System.currentTimeMillis());
