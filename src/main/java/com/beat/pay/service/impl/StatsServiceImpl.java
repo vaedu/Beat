@@ -44,9 +44,6 @@ public class StatsServiceImpl implements StatsService {
 		Set<LocalDate> workDates = new HashSet<>();
 		Map<LocalDate, Long> durationByDate = new HashMap<>();
 		for (BeatWorkRecord record : recordList) {
-			if (record.getConflictOf() != null || record.getDeleted()) {
-				continue;
-			}
 			totalDurationMs += record.getDurationMs();
 			totalEarnCents += record.getTotalEarnCents();
 			workDates.add(record.getWorkDate());
