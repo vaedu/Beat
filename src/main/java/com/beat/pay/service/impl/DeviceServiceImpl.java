@@ -74,6 +74,9 @@ public class DeviceServiceImpl implements DeviceService {
 		if (currentDeviceId.equals(deviceId)) {
 			throw new BizException(ErrorCode.INVALID_PARAM);
 		}
+		SysUserDevice device = deviceMapper.selectOne(new LambdaQueryWrapper<SysUserDevice>()
+				.eq(SysUserDevice::getId, deviceId));
+		if (!device.getUserId().equals(userId)) throw new BizException(ErrorCode.FORBIDDEN);
 		deviceMapper.delete(new LambdaQueryWrapper<SysUserDevice>()
 				.eq(SysUserDevice::getUserId, userId)
 				.eq(SysUserDevice::getDeviceId, deviceId));
