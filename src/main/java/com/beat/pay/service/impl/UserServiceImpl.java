@@ -33,6 +33,7 @@ public class UserServiceImpl implements UserService {
 		// 查询用户信息
 		SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
 				.eq(SysUser::getId, userId));
+		// 实体转用户信息视图返回
 		return BeanUtil.copyProperties(user, UserInfoVO.class);
 	}
 
@@ -63,6 +64,7 @@ public class UserServiceImpl implements UserService {
                 .set(SysUser::getDeletionRequestedAt, now)
                 .set(SysUser::getDeletionScheduledAt, scheduled)
                 .set(SysUser::getUpdatedAt, now));
+        // 状态条件更新未命中，说明账号已被其他请求改变，回滚并提示受限
         if (rows != 1) {
             throw new BizException(ErrorCode.ACCOUNT_RESTRICTED);
         }
@@ -74,6 +76,7 @@ public class UserServiceImpl implements UserService {
                 .set(SysUserSession::getRevokedAt,now)
                 .set(SysUserSession::getRevokeReason, RevokeReason.ACCOUNT_DELETION)
                 .set(SysUserSession::getUpdatedAt, now));
+        // 返回更新后的用户信息
         return BeanUtil.copyProperties(user, UserInfoVO.class);
 	}
 }

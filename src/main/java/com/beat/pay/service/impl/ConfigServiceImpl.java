@@ -60,10 +60,13 @@ public class ConfigServiceImpl implements ConfigService {
 
 	@Override
 	public CityBenchmarksResult cityBenchmarks(String knownVersion) {
+		// 1. 查询全部城市基准，排序：平均月薪从高到低，生活成本从低到高
 		List<BeatCityBenchmark> list = cityMapper.selectList(new LambdaQueryWrapper<BeatCityBenchmark>()
 				.orderByDesc(BeatCityBenchmark::getAvgMonthlySalaryCents)
 				.orderByAsc(BeatCityBenchmark::getLivingCostCents));
+		// 2. 无数据直接视为服务不可用
 		if (list == null || list.isEmpty()) throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
+		// 3. 以第一行的版本号作为整体版本，同时取最大的更新时间
 		String dataVersion = list.get(0).getDataVersion();
 		Long updatedAt = list.get(0).getUpdatedAt();
 		for (int i = 0; i < list.size(); i++) {
@@ -73,7 +76,9 @@ public class ConfigServiceImpl implements ConfigService {
 			if (!version.equals(dataVersion)) throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 			updatedAt = Math.max(updatedAt, list.get(i).getUpdatedAt());
 		}
+		// 4. 客户端版本已是最新，返回 null 由控制器转 304
 		if (knownVersion != null && knownVersion.equals(dataVersion)) return null;
+		// 5. 逐行转成 VO 列表
 		CityBenchmarksResult result = new CityBenchmarksResult();
 		List<CityBenchmarkVO> clities = list.stream().map(city -> {
 			CityBenchmarkVO vo = new CityBenchmarkVO();
@@ -83,6 +88,7 @@ public class ConfigServiceImpl implements ConfigService {
 			vo.setLivingCostCents(city.getLivingCostCents());
 			return vo;
 		}).toList();
+		// 6. 组装最终结果：城市列表、更新时间、数据版本
 		result.setCities(clities);
 		result.setUpdatedAt(updatedAt);
 		result.setDataVersion(dataVersion);

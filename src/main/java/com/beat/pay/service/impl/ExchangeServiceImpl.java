@@ -36,14 +36,17 @@ public class ExchangeServiceImpl implements ExchangeService {
 	private final ObjectMapper objectMapper;
 	@Override
 	public ExchangeRatesVO rates() {
+		// 1. 从 Redis 读取当前汇率表，缺失则视为汇率服务不可用
 		ExchangeRateSource.Snapshot snapshot = load(RedisKeys.FX_TABLE)
 				.orElseThrow(() -> new BizException(ErrorCode.EXCHANGE_UNAVAILABLE));
 
+		// 2. 转成按币种代码排序的字符串汇率表
 		Map<String, String> rates = new TreeMap<>();
 		snapshot.rates().forEach((code, rate) -> {
 			if (rate != null) rates.put(code, rate.toPlainString());   // 缺值的币种直接不出现
 		});
 
+		// 3. 组装返回：汇率表、汇率日期、基准币种、更新时间、数据来源
 		ExchangeRatesVO vo = new ExchangeRatesVO();
 		vo.setRates(rates);
 		vo.setRateDate(snapshot.rateDate());
@@ -55,8 +58,10 @@ public class ExchangeServiceImpl implements ExchangeService {
 
 	private Optional<ExchangeRateSource.Snapshot> load(String key) {
 		try {
+			// 1. 从 Redis 取 JSON；key 不存在返回空
 			String json = redis.opsForValue().get(key);
 			if (json == null) return Optional.empty();
+			// 2. 反序列化为汇率快照
 			return Optional.of(objectMapper.readValue(json, ExchangeRateSource.Snapshot.class));
 		} catch (RuntimeException e) {          // Redis 不可用、JSON 损坏都按"无数据"处理
 			log.warn("读取汇率缓存失败 key={}", key, e);
@@ -66,18 +71,22 @@ public class ExchangeServiceImpl implements ExchangeService {
 
 	@Override
 	public ExchangeResultVO convert(ExchangeQuery query) {
+		// 1. 汇率功能未开启直接拒绝
 		BizProperties.Exchange exchange = biz.getExchange();
 		if (!exchange.isEnabled()) throw new BizException(ErrorCode.EXCHANGE_UNAVAILABLE);
-		// 所有支持的汇率货币表
+		// 2. 读取全量汇率表，用于判断两个币种是否都受支持
 		ExchangeRateSource.Snapshot table = load(RedisKeys.FX_TABLE)
 				.orElseThrow(() -> new BizException(ErrorCode.EXCHANGE_UNAVAILABLE));
 		if (!table.rates().containsKey(query.getFrom()) || !table.rates().containsKey(query.getTo())) {
 			throw new BizException(ErrorCode.EXCHANGE_CURRENCY_UNSUPPORTED);   // 70002
 		}
+		// 3. 金额不能低于配置的最小换算金额
 		if (query.getAmount().compareTo(exchange.getMinAmount()) < 0) throw new BizException(ErrorCode.EXCHANGE_AMOUNT_TOO_SMALL);
+		// 4. 以源币种为基准取快照，并取出目标币种的汇率
 		ExchangeRateSource.Snapshot snapshot = getExchange(query.getFrom());
 		BigDecimal rate = snapshot.rates().get(query.getTo());
 		if (rate == null) throw new BizException(ErrorCode.EXCHANGE_CURRENCY_UNSUPPORTED);
+		// 5. 金额 × 汇率，保留 6 位小数并去掉无意义的尾零
 		ExchangeResultVO vo = new ExchangeResultVO();
 		vo.setFrom(query.getFrom());
 		vo.setTo(query.getTo());
@@ -90,9 +99,11 @@ public class ExchangeServiceImpl implements ExchangeService {
 
 	@Override
 	public void refreshFrankfurterTable() {
+		// 1. 汇率功能未开启则跳过刷新
 		BizProperties.Exchange exchange = biz.getExchange();
 		if (!exchange.isEnabled()) return;
 		try {
+			// 2. 拉取基准币种的汇率表并写入 Redis，过期时间取配置的表缓存时长
 			ExchangeRateSource.Snapshot frank = furterClient.fetch(exchange.getBaseCurrency());
 			save(RedisKeys.FX_TABLE,frank,Duration.ofHours(exchange.getTableTtlHours()));
 		} catch (RuntimeException e) {
@@ -102,8 +113,10 @@ public class ExchangeServiceImpl implements ExchangeService {
 
 	@Override
 	public void prewarmEra() {
+		// 1. 汇率功能未开启则跳过预热
 		BizProperties.Exchange exchange = biz.getExchange();
 		if (!exchange.isEnabled()) return;
+		// 2. 逐个预热配置里列出的基准币种，单个失败不影响其他币种
 		List<String> bases = exchange.getPrewarmBases();
 		for (String base : bases) {
 			try {
@@ -124,15 +137,19 @@ public class ExchangeServiceImpl implements ExchangeService {
 	 * @throws BizException 当 ExchangeRate-API 调用配额已用尽或汇率数据拉取失败时抛出
 	 */
 	private ExchangeRateSource.Snapshot getExchange(String base) {
+		// 1. 缓存键按 币种 + UTC 当日日期 生成，保证每天一份快照
 		String key = RedisKeys.fxEra(base, LocalDate.now(ZoneId.of("UTC")));
+		// 2. 命中缓存直接返回
 		Optional<ExchangeRateSource.Snapshot> cache = load(key);
 		if (cache.isPresent()) return cache.get();
+		// 3. 未命中时先递增当月调用计数，配额已用尽则不再请求上游
 		if (isApiKeyMax()){
 			log.warn("ExchangeRate-API 调用配额已用尽，跳过预热");
 			throw new BizException(ErrorCode.EXCHANGE_UNAVAILABLE);
 		}
 
 		try {
+			// 4. 调用上游接口拉取汇率，并写入缓存
 			ExchangeRateSource.Snapshot fetch = exClient.fetch(base);
 			save(key, fetch, Duration.ofHours(biz.getExchange().getEraCacheTtlHours()));
 			return fetch;
@@ -149,9 +166,12 @@ public class ExchangeServiceImpl implements ExchangeService {
 	 * @return 当递增后的月度调用计数等于配置的配额保护阈值时返回 true，否则返回 false
 	 */
 	private boolean isApiKeyMax(){
+		// 1. 以 UTC 年月作为计数键，原子自增得到本次调用序号
 		String key = RedisKeys.fxEraQuota(YearMonth.now(ZoneId.of("UTC")));
 		Long n = redis.opsForValue().increment(key);
+		// 2. 首次创建计数键时设置 35 天过期（覆盖整个自然月）
 		if (n != null && n == 1) redis.expire(key,Duration.ofDays(35L));
+		// 3. 达到配额保护阈值即认为本月配额已用尽
 		return n != null && n == biz.getExchange().getEraQuotaGuard();
 	}
 
@@ -163,6 +183,7 @@ public class ExchangeServiceImpl implements ExchangeService {
 	 * @param ttl 缓存的有效期
 	 */
 	private void save(String key, ExchangeRateSource.Snapshot s, Duration ttl) {
+		// 1. 快照序列化为 JSON，按给定 TTL 写入 Redis
 		redis.opsForValue().set(key, objectMapper.writeValueAsString(s), ttl);
 	}
 }

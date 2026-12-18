@@ -36,17 +36,21 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 	@Override
 	@Transactional(rollbackFor = Exception.class)
 	public List<Integer> syncFromObs() {
+		// 1. 确定今年/明年，并拼出两个年度在 OBS 上的文件 key
 		int thisYear = Integer.parseInt(LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy")));
 		int nextYear = thisYear + 1;
 		String keyPrefix = biz.getHoliday().getObsKeyPrefix();
 		String thisYearKey = keyPrefix + thisYear + ".json";
 		String nextYearKey = keyPrefix + nextYear + ".json";
+		// 2. 从 OBS 读取今年和明年的节假日 JSON
 		Optional<byte[]> thisYearObj = obsOperator.getObject(thisYearKey);
 		Optional<byte[]> nextYearObj = obsOperator.getObject(nextYearKey);
+		// 今年文件是必须的，缺失或读取失败直接报服务不可用
 		if (thisYearObj.isEmpty()) {
 			log.warn("OBS读取失败或今年的文件不存在");
 			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
+		// 3. 反序列化为节假日文件对象；明年文件未发布时允许为空
 		HolidayCnFile thisYearHoliday = objectMapper.readValue(thisYearObj.get(), HolidayCnFile.class);
 		HolidayCnFile nextYearHoliday = null;
 		if (nextYearObj.isPresent()) {
@@ -54,16 +58,18 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 		} else {
 			log.warn("OBS 明年节假日文件尚未发布，year={}", nextYear);
 		}
+		// 4. 校验文件结构与每个日期条目的字段合法性
 		validate(thisYearHoliday, thisYear);
 		if (nextYearHoliday != null) validate(nextYearHoliday, nextYear);
 
-		// 按日期本身的年份归并，而不是按 JSON 文件名归属：
+		// 5. 按日期本身的年份归并，而不是按 JSON 文件名归属：
 		// 目标 thisYear 收集今年和明年文件里的今年日期；目标 nextYear 收集明年文件里的明年日期。
 		Map<Integer, List<HolidayCnFile.Day>> daysByTargetYear = groupByDateYear(
 				thisYear, nextYear, thisYearHoliday, nextYearHoliday);
 		log.info("节假日日期归并完成 thisYearCount={} nextYearAvailable={} nextYearCount={}",
 				daysByTargetYear.get(thisYear).size(), daysByTargetYear.containsKey(nextYear),
 				daysByTargetYear.getOrDefault(nextYear, List.of()).size());
+		// 6. 分年度比对版本并落库，只记录真正发生变化的年份
 		List<Integer> updatedYears = new ArrayList<>();
 		syncYear(thisYear, buildHolidayRows(daysByTargetYear, thisYear), updatedYears);
 		if (daysByTargetYear.containsKey(nextYear)) {
@@ -79,6 +85,7 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
 
+		// 1. 取本次数据版本，并查出数据库中该年份的现有记录
 		String newVersion = newRows.get(0).getDataVersion();
 		List<BeatHoliday> oldRows = holidayMapper.selectList(
 				new LambdaQueryWrapper<BeatHoliday>().eq(BeatHoliday::getYear, year));
@@ -90,12 +97,14 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 				log.error("数据库节假日版本不一致 year={}", year);
 				throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 			}
+			// 2. 版本一致说明数据没变，跳过本次更新
 			if (Objects.equals(oldVersion, newVersion)) {
 				log.info("节假日数据未变化，跳过 year={} dataVersion={}", year, newVersion);
 				return;
 			}
 		}
 
+		// 3. 版本变化：先清空该年份旧数据，再逐条写入新数据
 		holidayMapper.delete(new LambdaQueryWrapper<BeatHoliday>().eq(BeatHoliday::getYear, year));
 		for (BeatHoliday row : newRows) {
 			holidayMapper.insert(row);
@@ -106,10 +115,12 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 
 	private List<BeatHoliday> buildHolidayRows(Map<Integer, List<HolidayCnFile.Day>> daysByTargetYear,
 	                                           int year) {
+		// 1. 取出归并到该年份的日期条目，空集合不能当成有效数据
 		List<HolidayCnFile.Day> days = daysByTargetYear.get(year);
 		if (days == null || days.isEmpty()) {
 			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
+		// 2. 逐条转成实体：放假日记为 HOLIDAY，补班日记为 MAKEUP_WORKDAY
 		List<BeatHoliday> rows = new ArrayList<>(days.stream().map(day -> {
 			BeatHoliday holiday = new BeatHoliday();
 			holiday.setType(day.isOffDay() ? HolidayType.HOLIDAY : HolidayType.MAKEUP_WORKDAY);
@@ -118,7 +129,9 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 			holiday.setYear(year);
 			return holiday;
 		}).toList());
+		// 3. 按日期排序，保证同样的内容能算出同样的版本号
 		rows.sort(Comparator.comparing(BeatHoliday::getHolidayDate));
+		// 4. 用 日期|类型|名称 拼接出内容指纹，取 SHA-256 前 12 位作为数据版本号
 		String canonical = rows.stream()
 				.map(row -> row.getHolidayDate() + "|" + row.getType().name() + "|" + row.getName())
 				.collect(Collectors.joining("\n"));
@@ -176,16 +189,19 @@ public class HolidaySyncServiceImpl implements HolidaySyncService {
 	}
 
 	private static void validate(HolidayCnFile holiday, int year) {
+		// 1. 文件本身、声明年份和日期列表都必须齐全，且年份要与目标年份一致
 		if (holiday == null || holiday.year() == null || holiday.year() != year
 				|| holiday.days() == null || holiday.days().isEmpty()) {
 			throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
+		// 2. 逐条检查日期、名称、是否放假等必填字段
 		for (HolidayCnFile.Day day : holiday.days()) {
 			if (day == null || day.date() == null || day.date().isBlank()
 					|| day.name() == null || day.name().isBlank() || day.isOffDay() == null) {
 				throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);
 			}
 			try {
+				// 3. 日期必须能被严格解析为 yyyy-MM-dd
 				LocalDate.parse(day.date());
 			} catch (DateTimeParseException e) {
 				throw new BizException(ErrorCode.SERVICE_UNAVAILABLE);

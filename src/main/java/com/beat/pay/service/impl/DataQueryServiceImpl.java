@@ -57,10 +57,13 @@ public class DataQueryServiceImpl implements DataQueryService {
 
 	@Override
 	public SettingsDTO getSettings(Long userId) {
+		// 1. 设置表以 userId 为主键，直接按主键查询
 		BeatUserSettings settings = settingsMapper.selectById(userId);   // 主键就是 userId
+		// 2. 没有设置行说明用户还没初始化过设置，返回 null
 		if (settings == null) {
 			return null;      // 没有设置行时怎么处理，见下
 		}
+		// 3. 实体转 DTO 返回
 		return syncWriteSupport.toSettingsDto(settings);
 	}
 
