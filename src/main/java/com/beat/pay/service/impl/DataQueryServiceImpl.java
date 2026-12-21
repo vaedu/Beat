@@ -33,6 +33,7 @@ import com.beat.pay.mapper.BeatWorkSegmentMapper;
 import com.beat.pay.service.DataQueryService;
 import com.beat.pay.service.support.SyncWriteSupport;
 import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -43,9 +44,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @AllArgsConstructor
 public class DataQueryServiceImpl implements DataQueryService {
+	/** 分步耗时打点阈值（毫秒），未超过时不输出日志。 */
+	private static final long SLOW_STEP_MS = 5L;
+
 	private final BeatUserSettingsMapper settingsMapper;
 	private final BeatWorkRecordMapper workRecordMapper;
 	private final BeatWorkSegmentMapper workSegmentMapper;
@@ -79,9 +84,10 @@ public class DataQueryServiceImpl implements DataQueryService {
 	 */
 	@Override
 	public PageResult<WorkRecordDTO> listWorkRecords(Long userId, WorkRecordQuery query) {
+		long start = System.currentTimeMillis();
 		// 1. 校验日期范围参数（起始日期不晚于结束日期，且跨度不超过 366 天）
 		validateDateRange(query.getDateFrom(), query.getDateTo());
-
+		logStep("校验完毕", start);
 		// 2. 构建基础查询条件：用户 ID、日期范围、是否包含已删除记录
 		LambdaQueryWrapper<BeatWorkRecord> wrapper = new LambdaQueryWrapper<BeatWorkRecord>()
 				// 2.1 限定用户 ID（数据权限隔离）
@@ -92,7 +98,7 @@ public class DataQueryServiceImpl implements DataQueryService {
 				.le(query.getDateTo() != null, BeatWorkRecord::getWorkDate, query.getDateTo())
 				// 2.4 默认不查询已删除记录（除非 includeDeleted 显式为 true）
 				.eq(!Boolean.TRUE.equals(query.getIncludeDeleted()), BeatWorkRecord::getDeleted, false);
-
+		logStep("查询条件构建完毕", start);
 		// 3. 处理标签筛选（tags 字段为 JSON 数组，支持多标签 OR 匹配）
 		if (query.getTag() != null && !query.getTag().isEmpty()) {
 			wrapper.and(w -> {
@@ -109,7 +115,7 @@ public class DataQueryServiceImpl implements DataQueryService {
 				}
 			});
 		}
-
+		logStep("标签筛选完毕", start);
 		// 4. 处理全文关键字搜索（q 参数）
 		if (query.getQ() != null && !query.getQ().isEmpty()) {
 			// 4.1 转义 LIKE 通配符（防止用户输入 % 或 _ 造成查询范围过大）
@@ -119,24 +125,24 @@ public class DataQueryServiceImpl implements DataQueryService {
 					.or().apply("CAST(tags AS CHAR) LIKE {0}", "%" + like + "%")
 					.or().apply("CAST(work_date AS CHAR) LIKE {0}", "%" + like + "%"));
 		}
-
+		logStep("全文关键字搜索构建完毕", start);
 		// 5. 处理班次筛选（当 shift 参数不为空时生效）
 		wrapper.eq(query.getShift() != null,
 				BeatWorkRecord::getShift, query.getShift());
-
+		logStep("班次条件构建完毕", start);
 		// 6. 应用排序规则（根据 query.getSort() 解析排序字段和方向）
 		applySort(wrapper, query.getSort());
-
+		logStep("应用排序规则条件构建完毕", start);
 		// 7. 添加 ID 升序作为次要排序（保证结果顺序稳定）
 		wrapper.orderByAsc(BeatWorkRecord::getId);
-
+		logStep("次要排序条件构建完毕", start);
 		// 8. 执行分页查询（使用 MyBatis-Plus 的 Page 对象）
 		Page<BeatWorkRecord> result = workRecordMapper.selectPage(
 				Page.of(query.getPage(), query.getSize()), wrapper);
-
+		logStep("分页查询完毕", start);
 		// 9. 获取本页的工作记录列表
 		List<BeatWorkRecord> records = result.getRecords();
-
+		logStep("获取工时记录列表完毕", start);
 		// 10. 批量查询关联的工作时段（segments），避免 N+1 查询问题
 		Map<String, List<BeatWorkSegment>> segMap = records.isEmpty() ? Map.of()
 				// 10.1 当记录列表不为空时，查询所有记录关联的 segments
@@ -149,14 +155,28 @@ public class DataQueryServiceImpl implements DataQueryService {
 						.orderByAsc(BeatWorkSegment::getSegmentNo))
 				// 10.2 按 recordId 分组，构造 Map<recordId, List<segment>> 结构
 				.stream().collect(Collectors.groupingBy(BeatWorkSegment::getRecordId));
-
+		logStep("查询工作时段完毕", start);
 		// 11. 组装 DTO 对象（将实体对象和关联的 segments 转换为前端需要的 DTO）
 		List<WorkRecordDTO> items = records.stream()
 				.map(r -> WorkRecordConverter.toDto(r, segMap.getOrDefault(r.getId(), List.of())))
 				.toList();
-
+		logStep("组装dto完毕", start);
 		// 12. 返回分页结果（包含数据列表、当前页码、每页大小、总记录数）
 		return PageResult.of(items, result.getCurrent(), result.getSize(), result.getTotal());
+	}
+
+	/**
+	 * 分步耗时打点：仅当自 {@code start} 起的累计耗时超过 {@value #SLOW_STEP_MS}ms 时输出，
+	 * 避免高频日志 I/O 干扰压测结果。
+	 *
+	 * @param step  步骤名称
+	 * @param start 请求起始时间戳（毫秒）
+	 */
+	private void logStep(String step, long start) {
+		long cost = System.currentTimeMillis() - start;
+		if (cost > SLOW_STEP_MS) {
+			log.debug("{}，耗时{}ms（线程{}）", step, cost, Thread.currentThread().getName());
+		}
 	}
 
 
