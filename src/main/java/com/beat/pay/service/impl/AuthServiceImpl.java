@@ -319,6 +319,7 @@ public class AuthServiceImpl implements AuthService {
 	@Override
 	public void logout(Long userId, Long sessionId) {
 		long now = System.currentTimeMillis();
+		// 只更新属于该用户且仍活跃的会话，置为已撤销并记录登出时间与原因
 		sessionMapper.update(null, new LambdaUpdateWrapper<SysUserSession>()
 				.eq(SysUserSession::getId, sessionId)
 				.eq(SysUserSession::getUserId, userId)
@@ -333,6 +334,7 @@ public class AuthServiceImpl implements AuthService {
 	@Override
 	public void logoutAll(Long userId) {
 		long now = System.currentTimeMillis();
+		// 批量撤销该用户所有活跃会话
 		sessionMapper.update(null, new LambdaUpdateWrapper<SysUserSession>()
 				.eq(SysUserSession::getUserId, userId)
 				.eq(SysUserSession::getStatus, SessionStatus.ACTIVE)
@@ -343,6 +345,7 @@ public class AuthServiceImpl implements AuthService {
 	}
 
 	private UserInfoVO toUserInfo(SysUser user) {
+		// 逐字段拷贝实体到 VO
 		UserInfoVO vo = new UserInfoVO();
 		vo.setUserId(String.valueOf(user.getId()));   // 雪花 ID 必须转字符串
 		vo.setNickname(user.getNickname());
@@ -354,16 +357,19 @@ public class AuthServiceImpl implements AuthService {
 	}
 
 	private boolean hasCloudData(Long userId) {
+		// 1. 存在用户设置行即认为有云端数据
 		boolean hasSettings = settingsMapper.selectCount(new LambdaQueryWrapper<BeatUserSettings>()
 				.eq(BeatUserSettings::getUserId, userId)) > 0;
 		if (hasSettings) {
 			return true;
 		}
+		// 2. 否则再看有没有未删除的工时记录
 		return workRecordMapper.selectCount(new LambdaQueryWrapper<BeatWorkRecord>()
 				.eq(BeatWorkRecord::getUserId, userId)
 				.eq(BeatWorkRecord::getDeleted, false)) > 0;
 	}
 	private boolean isSyncConsented(SysUser user) {
+		// 既要有同意时间，又要同意的是当前政策版本
 		return user.getSyncConsentAt() != null
 				&& bizProps.getConsent().getCurrentPolicyVersion().equals(user.getSyncConsentVersion());
 	}

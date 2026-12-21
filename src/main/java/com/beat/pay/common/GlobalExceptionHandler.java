@@ -11,6 +11,8 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -73,6 +75,19 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<Result<Object>> handleMissingParam(MissingServletRequestParameterException e) {
         return build(ErrorCode.INVALID_PARAM, "缺少请求参数：" + e.getParameterName(), null);
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<Result<Object>> handleMissingRequestPart(MissingServletRequestPartException e) {
+        if ("file".equals(e.getRequestPartName())) {
+            return build(ErrorCode.ATTACHMENT_INVALID, "缺少上传文件字段：file", null);
+        }
+        return build(ErrorCode.INVALID_PARAM, "缺少请求字段：" + e.getRequestPartName(), null);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Result<Object>> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException e) {
+        return build(ErrorCode.PAYLOAD_TOO_LARGE, "上传文件或请求大小超过限制", null);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

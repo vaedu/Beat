@@ -26,9 +26,25 @@
 		</encoder>
 	</appender>
 
+	<!-- 异步控制台输出：日志由后台线程写出，业务线程不阻塞 -->
+	<appender name="ASYNC_STDOUT" class="ch.qos.logback.classic.AsyncAppender">
+		<queueSize>4096</queueSize>
+		<discardingThreshold>0</discardingThreshold>
+		<neverBlock>true</neverBlock>
+		<appender-ref ref="STDOUT" />
+	</appender>
+
+	<!-- 异步文件输出：日志由后台线程写出，业务线程不阻塞 -->
+	<appender name="ASYNC_FILE" class="ch.qos.logback.classic.AsyncAppender">
+		<queueSize>4096</queueSize>
+		<discardingThreshold>0</discardingThreshold>
+		<neverBlock>true</neverBlock>
+		<appender-ref ref="FILE" />
+	</appender>
+
 	<!-- 日志输出级别 -->
 	<root level="info">
-		<appender-ref ref="STDOUT" />
-		<appender-ref ref="FILE" />
+		<appender-ref ref="ASYNC_STDOUT" />
+		<appender-ref ref="ASYNC_FILE" />
 	</root>
 </configuration>

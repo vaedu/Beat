@@ -35,6 +35,10 @@ public enum ErrorCode {
     AMOUNT_OUT_OF_RANGE(50005, 422, "金额超出合理区间"),
     TIMER_NOT_OWNER_DEVICE(50006, 403, "仅会话所属设备可暂停/继续"),
     RATE_LIMITED(60001, 429, "请求过于频繁"),
+    EXCHANGE_UNAVAILABLE(70001, 503, "汇率换算暂不可用，请使用本地换算"),
+    EXCHANGE_CURRENCY_UNSUPPORTED(70002, 400, "不支持的币种"),
+    EXCHANGE_AMOUNT_TOO_SMALL(70003, 400, "换算金额低于最小值"),
+    ATTACHMENT_INVALID(70101, 400, "附件格式或大小不符合要求"),
     INTERNAL_ERROR(90001, 500, "服务内部错误"),
     SERVICE_UNAVAILABLE(90002, 503, "服务暂不可用");
 
