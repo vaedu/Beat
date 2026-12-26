@@ -74,6 +74,13 @@ beat:
     token-url: ${HUAWEI_TOKEN_URL:}
     user-info-url: ${HUAWEI_USERINFO_URL:}
     timeout-millis: 3000
+    iap:
+      app-id: ${HUAWEI_IAP_APP_ID:}
+      server-base-url: ${HUAWEI_IAP_SERVER_BASE_URL:https://iap.cloud.huawei.com}
+      timeout-millis: ${HUAWEI_IAP_TIMEOUT_MILLIS:3000}
+      jwt-pri-key-path: ${JWT_PRI_KEY_PATH:}
+      kid: ${KID:}
+      iss-id: ${ISS_ID:}
   biz:
     sync:
       max-changes-per-push: 100

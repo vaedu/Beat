@@ -34,6 +34,8 @@ HarmonyOS 原生 App · 离线优先 · 多设备同步
 - **汇率工具**：Frankfurter 汇率表 + ExchangeRate-API 实时换算，公开接口按 IP 限流，上游不可用时降级为本地换算
 - **意见反馈**：反馈附件上传至对象存储、反馈内容邮件发送
 
+三期目前处于后端骨架与数据库准备阶段，规划范围包括会员与华为 IAP、积分签到与兑换、调休/年假台账、报销记录、绩效奖金计入收入及计薪方案保存。业务方法仍是 TODO，不能视为已上线功能。
+
 ## 整体架构
 
 ```mermaid
@@ -103,7 +105,7 @@ Refresh Token 只存 SHA-256 哈希，每次续期都轮换；旧令牌被重复
 
 ## 关于本仓库
 
-本仓库是 Beat计薪 的 **后端服务**：一个 Spring Boot 单体应用，提供 **39 个 REST 接口**（一期 `/api/v1`，二期 `/api/v2`）。
+本仓库是 Beat计薪 的 **后端服务**：一个 Spring Boot 单体应用，已实现 39 个 REST 接口（一期 `/api/v1`，二期 `/api/v2`），并预留三期接口骨架（`/v3`）。
 
 > 配套的 HarmonyOS 客户端（ArkTS）见 [vaedu/beat-app](https://github.com/vaedu/beat-app)，两个仓库共用同一套接口约定。
 
@@ -120,6 +122,9 @@ Refresh Token 只存 SHA-256 哈希，每次续期都轮换；旧令牌被重复
 | 城市基准（二期） | 城市平均月薪与生活成本基准下发，支持 `knownVersion` → `304` |
 | 汇率工具（二期） | Frankfurter 汇率表刷新与缓存、ExchangeRate-API 实时换算与预热；免登录 + IP 限流，上游异常时降级 |
 | 意见反馈（二期） | 反馈附件上传至 OBS（限 png/jpg/jpeg），反馈内容通过 SMTP 邮件发送 |
+| 会员与 IAP（三期骨架） | 会员权益、订单回调与发货流程接口已预留；IAP 客户端调用仍为 TODO |
+| 积分与签到（三期骨架） | 30 天签到周期、积分流水、1 天/7 天会员兑换及皮肤商品表已准备；业务逻辑仍为 TODO |
+| 工具箱扩展（三期骨架） | 调休/年假台账、报销记录、绩效奖金收入与计薪方案数据表已准备；业务逻辑仍为 TODO |
 
 请求链路上的拦截器：
 - 公开接口（节假日、汇率表、汇率换算）：`RequestIdFilter` → `RateLimitInterceptor`（按 IP 限流，超限 `429/60001`），不校验 JWT。
@@ -136,9 +141,10 @@ Java 17 · Spring Boot 4.2 · Jackson 3（`tools.jackson`，Boot 4 默认 JSON �
 **环境要求**：JDK 17+、Maven 3.9+、MySQL 8、Redis 6+（汇率缓存与限流）；如需节假日同步/反馈附件，还需华为云 OBS；如需反馈邮件，还需可用的 SMTP 账号。
 
 ```bash
-# 1. 建库建表（一期 15 张 + 二期 3 张，共 18 张表）
+# 1. 建库建表（一期 15 张 + 二期 3 张；三期执行独立脚本）
 mysql -uroot -p < sql/schema.sql
 mysql -uroot -p < sql/schema-phase2.sql
+mysql -uroot -p < sql/schema-phase3.sql
 
 # 2. 配置环境变量（常用变量见 .env.example）
 export DB_PASSWORD=your_db_password
@@ -175,6 +181,8 @@ java -jar target/app.jar
 
 > 已有库升级：执行 `sql/upgrade-prv009.sql`（云同步同意相关字段），再执行 `sql/schema-phase2.sql` 创建二期表（`beat_holiday`、`beat_city_benchmark`、`beat_feedback_attachment`）。
 > 二期接口依赖已有数据：节假日由同步任务从 OBS 导入；城市基准数据需要按业务数据导入 `beat_city_benchmark` 表；汇率数据由定时任务写入 Redis。
+> 三期现有库升级：确认已有一期、二期结构后执行 `sql/schema-phase3.sql`。该脚本只创建三期新增表并初始化积分商城的 1 天/7 天会员商品；UI 皮肤商品保持关闭，待价格和款式确认后再启用。执行前应先备份数据库。
+> 开发者联调会员权益：三期 SQL 末尾提供了注释状态的永久会员更新语句。接口文档和后端联调期间，开发者账号须为终身 VIP；确认开发者 `user_id` 后，可直接在数据库执行该更新语句对应的 SQL。
 
 ### 配置
 
@@ -201,7 +209,7 @@ java -jar target/app.jar
 统一前缀 `/api`，版本段写在控制器上：一期为 `/api/v1`，二期为 `/api/v2`。统一返回 `Result`，错误码见 `ErrorCode`。
 
 <details>
-<summary>展开查看 39 个接口</summary>
+<summary>展开查看一期、二期 39 个已实现接口</summary>
 
 **一期 `/api/v1`（32 个）**
 
@@ -228,18 +236,28 @@ java -jar target/app.jar
 
 </details>
 
+**三期 `/v3`（11 个骨架接口，业务逻辑待实现）**
+
+| 模块 | 方法与路径 |
+|---|---|
+| 会员与 IAP | `GET /membership`、`POST /membership/purchase-confirmations`、`POST /iap/notifications` |
+| 积分 | `GET /points`、`POST /points/check-ins`、`GET /points/store`、`POST /points/redemptions` |
+| 工具箱 | `GET /leave/compensatory`、`GET /leave/annual`、`GET /reimbursements`、`GET /salary-scenarios` |
+
+> 上述 `/v3` 是当前骨架控制器的映射路径；正式接口版本前缀、请求响应结构和业务规则仍需按三期接口设计确认。
+
 ### 目录结构
 
 ```
-sql/                   建表脚本（schema.sql 一期 / schema-phase2.sql 二期 / upgrade-*.sql 升级）
+sql/                   建表脚本（schema.sql 一期 / schema-phase2.sql 二期 / schema-phase3.sql 三期 / upgrade-*.sql 升级）
 src/main/java/com/beat/pay/
 ├── common/            Result、ErrorCode、BizException、全局异常处理、RequestIdFilter
 ├── config/            MyBatis-Plus、WebMvc、JWT / 华为 / OBS / 业务参数配置
 ├── security/          JwtUtil、AuthInterceptor、ConsentInterceptor、RateLimitInterceptor、UserContext
 ├── client/            华为账号服务客户端、Frankfurter / ExchangeRate-API 汇率客户端
-├── controller/        11 个控制器（一期 7 个 v1 + 二期 4 个 v2）
+├── controller/        一期、二期业务控制器及三期骨架控制器
 ├── service/ + impl/   服务接口与实现（同步、计时、迁移是核心；二期为配置、汇率、统计、反馈）
-├── entity/ mapper/    18 张表对应的实体与 Mapper（一期 15 + 二期 3）
+├── entity/ mapper/    已实现表对应的实体与 Mapper；三期表结构已准备，实体与业务实现待开发
 ├── dto/ model/ enums/ 请求响应对象、JSON 列值对象、枚举
 ├── validator/         同步载荷校验
 ├── util/              PricingUtil（计价）、IdempotencyHelper、HuaweiOBSOperator 等
@@ -266,6 +284,7 @@ src/test/              PricingUtil、IdempotencyHelper、SyncPayloadValidator、
 
 - 一期 32 个接口（`/api/v1`）均已实现：登录、同步、计时、迁移、查询与注销/同步清理定时任务。
 - 二期 7 个接口（`/api/v2`）已实现：节假日与城市基准下发、汇率表、汇率换算、工时统计汇总、反馈附件上传与反馈邮件；配套节假日同步与汇率刷新定时任务。
+- 三期后端骨架已建立：11 个 `/v3` 路由、IAP 客户端接口与 TODO 实现，以及 `sql/schema-phase3.sql`；会员发放、积分规则、台账、报销与计薪方案业务逻辑尚未实现。
 - 云备份导出未在本期范围，相关接口骨架已移除；`/v2/backup/**` 仅保留在同意拦截器路径配置中，待后续实现。
 - 单元测试覆盖 `PricingUtil`、`IdempotencyHelper`、`SyncPayloadValidator`、`MigrationServiceImpl`、`TimerServiceImpl`；同步与计时的集成测试、二期接口测试待补充。
 
