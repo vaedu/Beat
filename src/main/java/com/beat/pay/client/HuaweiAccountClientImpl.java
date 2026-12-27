@@ -64,7 +64,6 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 					.retrieve()
 					.toEntity(HuaweiUserInfoResponse.class);
 			HuaweiUserInfoResponse infoBody = infoResponse.getBody();
-
 			if (!infoResponse.getStatusCode().is2xxSuccessful() || infoBody == null
 					|| infoBody.getError() != null) {
 				log.warn("华为取用户信息失败 status={} 响应字段={}", infoResponse.getStatusCode(),
@@ -72,8 +71,12 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 								infoBody.getHeadPictureUrl(), infoBody.getUnionId(), infoBody.getOpenId()));
 				throw new BizException(ErrorCode.HUAWEI_AUTH_FAILED);
 			}
-			List<String> list = List.of(infoBody.getUnseName(),
-					infoBody.getHeadPictureUrl(), infoBody.getUnionId(), infoBody.getOpenId());
+			List<String> list = Arrays.asList(
+					infoBody.getUnseName(),
+					infoBody.getHeadPictureUrl(),
+					infoBody.getUnionId(),
+					infoBody.getOpenId()
+			);
 			// 昵称、头像可能没有（没授权 profile 时），取不到就是 null，不能直接 .toString()
 			String unionId = infoBody.getUnionId();
 			String openId = infoBody.getUnionId();
