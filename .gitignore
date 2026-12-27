@@ -7,7 +7,7 @@ target/
 文档/
 
 scripts/
-
+spec/
 # doc/ 只纳入两份接口文档
 doc/*
 !doc/Beat计薪_后端接口设计文档.md
