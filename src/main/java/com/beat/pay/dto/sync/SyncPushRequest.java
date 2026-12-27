@@ -19,6 +19,5 @@ public class SyncPushRequest {
 
     /** 变更列表，单次≤100 */
     @NotNull
-    @Valid
-    private List<SyncChange> changes;
+    private List<@Valid SyncChange> changes;
 }
