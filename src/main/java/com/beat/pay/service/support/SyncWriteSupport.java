@@ -176,7 +176,10 @@ public class SyncWriteSupport {
 		}
 		// 检查同一批次内是否有重复的分段 ID
 		if (segIds.stream().distinct().count() != segIds.size()) {
-			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
+			throw new ChangeRejectedException(
+					ErrorCode.INVALID_PARAM,
+					"同一工时记录内存在重复的分段 ID"
+			);
 		}
 		// 检查这些 ID 是否被其他用户或其他记录占用
 		Long conflict = segmentMapper.selectCount(new LambdaQueryWrapper<BeatWorkSegment>()
@@ -184,7 +187,10 @@ public class SyncWriteSupport {
 				.and(w -> w.ne(BeatWorkSegment::getUserId, userId)
 						.or().ne(BeatWorkSegment::getRecordId, recordId)));
 		if (conflict > 0) {
-			throw new ChangeRejectedException(ErrorCode.INVALID_PARAM);
+			throw new ChangeRejectedException(
+					ErrorCode.INVALID_PARAM,
+					"分段 ID 已被其他工时记录占用"
+			);
 		}
 	}
 
