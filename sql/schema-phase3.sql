@@ -1,83 +1,107 @@
 -- =====================================================================
 -- Beat计薪 三期数据表（MySQL 8.0+）
 -- 前置：已执行 sql/schema.sql 与 sql/schema-phase2.sql
--- 本脚本只创建三期新增表，不修改一期/二期表。
+-- 新建三期表；唯一改动旧表的是文件末尾给 beat_work_record 加一列。
 -- 所有时间点使用毫秒级 Unix 时间戳（UTC）；金额使用整数分；
 -- 请在每个用户数据查询中同时限定 user_id。业务表不建外键，沿用现有仓库约定。
 -- =====================================================================
 
 USE beat_pay;
 
--- ---------------------------------------------------------------------
--- 会员权益与华为 IAP 订单
--- ---------------------------------------------------------------------
+-- 会员与 IAP
+CREATE TABLE IF NOT EXISTS beat_membership_grant (
+  id BIGINT NOT NULL COMMENT '雪花ID',
+  user_id BIGINT NOT NULL,
+  source_type VARCHAR(16) NOT NULL COMMENT 'IAP/POINTS/ADMIN',
+  source_id VARCHAR(256) NOT NULL COMMENT '购买订单号/兑换ID/人工备注键',
+  duration_unit VARCHAR(16) NOT NULL COMMENT 'MONTH/YEAR/DAY/PERMANENT',
+  duration_value INT NOT NULL DEFAULT 0,
+  granted_at BIGINT NOT NULL,
+  revoked_at BIGINT NULL COMMENT '退款撤销时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_source (source_type, source_id),
+  KEY idx_user_granted (user_id, granted_at)
+) ENGINE=InnoDB COMMENT='会员权益发放记录（权益的唯一依据）';
+
 CREATE TABLE IF NOT EXISTS beat_membership (
-  user_id          BIGINT       NOT NULL COMMENT '用户ID；一人一条当前权益',
-  tier_code        VARCHAR(20)  NOT NULL COMMENT 'MONTHLY/ANNUAL/LIFETIME/PIONEER',
-  status           VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/FROZEN/EXPIRED',
-  effective_at     BIGINT       NOT NULL COMMENT '权益生效时间（毫秒）',
-  expires_at       BIGINT       NULL COMMENT '到期时间；永久权益为 NULL',
-  permanent        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否永久权益',
-  source_order_id  VARCHAR(64)  NULL COMMENT '最近一次生效的 IAP 订单ID',
-  created_at       BIGINT       NOT NULL,
-  updated_at       BIGINT       NOT NULL,
+  user_id BIGINT NOT NULL,
+  permanent TINYINT(1) NOT NULL DEFAULT 0,
+  expires_at BIGINT NULL COMMENT '永久或从未开通时为 NULL',
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (user_id),
-  KEY idx_status_expiry (status, expires_at)
-) ENGINE=InnoDB COMMENT='用户当前会员权益（三期）';
+  KEY idx_expiry (expires_at)
+) ENGINE=InnoDB COMMENT='由发放记录重算出的当前权益缓存';
 
 CREATE TABLE IF NOT EXISTS beat_iap_order (
-  id                  BIGINT        NOT NULL COMMENT '雪花ID',
-  user_id             BIGINT        NOT NULL,
-  purchase_token      VARCHAR(512)  NOT NULL COMMENT '华为购买Token；禁止写入普通日志',
-  purchase_order_id   VARCHAR(256)  NULL COMMENT '华为购买订单号',
-  product_id          VARCHAR(128)  NOT NULL COMMENT '华为商品ID',
-  product_type        VARCHAR(32)   NOT NULL COMMENT 'MEMBERSHIP_MONTHLY/ANNUAL/LIFETIME/PIONEER/POINTS_ITEM',
-  purchase_kind       VARCHAR(24)   NOT NULL COMMENT 'CONSUMABLE/NON_CONSUMABLE/SUBSCRIPTION',
-  amount_cents        BIGINT        NOT NULL COMMENT '实付金额（分）',
-  currency            CHAR(3)       NOT NULL DEFAULT 'CNY',
-  order_status        VARCHAR(24)   NOT NULL COMMENT 'PENDING/PAID/DELIVERED/REFUND_PENDING/REFUNDED/FAILED',
-  purchased_at        BIGINT        NULL,
-  delivered_at        BIGINT        NULL,
-  refund_requested_at BIGINT        NULL,
-  refunded_at         BIGINT        NULL,
-  created_at          BIGINT        NOT NULL,
-  updated_at          BIGINT        NOT NULL,
+  id BIGINT NOT NULL COMMENT '雪花ID',
+  user_id BIGINT NOT NULL,
+  purchase_order_id VARCHAR(256) NOT NULL,
+  purchase_token VARCHAR(512) NOT NULL COMMENT '禁止写入日志',
+  product_id VARCHAR(128) NOT NULL,
+  purchase_kind VARCHAR(24) NOT NULL COMMENT 'NON_CONSUMABLE/NON_RENEWING',
+  environment VARCHAR(10) NOT NULL COMMENT 'NORMAL/SANDBOX',
+  amount_cents BIGINT NOT NULL COMMENT '实付（分）',
+  currency CHAR(3) NOT NULL DEFAULT 'CNY',
+  order_status VARCHAR(16) NOT NULL COMMENT 'PAID/DELIVERED/REFUNDED',
+  points_awarded BIGINT NOT NULL DEFAULT 0,
+  points_frozen BIGINT NOT NULL DEFAULT 0,
+  purchased_at BIGINT NOT NULL,
+  delivered_at BIGINT NULL,
+  refunded_at BIGINT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_purchase_token (purchase_token),
   UNIQUE KEY uk_purchase_order (purchase_order_id),
-  KEY idx_user_created (user_id, created_at),
-  KEY idx_user_status (user_id, order_status)
-) ENGINE=InnoDB COMMENT='华为 IAP 订单与发货状态（三期）';
+  UNIQUE KEY uk_purchase_token (purchase_token),
+  KEY idx_user_created (user_id, created_at)
+) ENGINE=InnoDB COMMENT='华为 IAP 订单';
+
+CREATE TABLE IF NOT EXISTS beat_iap_refund (
+  id BIGINT NOT NULL,
+  refund_batch_no VARCHAR(128) NOT NULL,
+  purchase_order_id VARCHAR(256) NOT NULL,
+  user_id BIGINT NULL COMMENT '订单尚未上报时为空',
+  status VARCHAR(16) NOT NULL COMMENT 'REQUESTED/REFUNDED/RELEASED（审核在华为侧）',
+  reason VARCHAR(500) NULL,
+  amount_cents BIGINT NULL,
+  requested_at BIGINT NOT NULL,
+  released_at BIGINT NULL COMMENT '确认未退款后解冻',
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_batch_order (refund_batch_no, purchase_order_id),
+  KEY idx_order (purchase_order_id),
+  KEY idx_status (status, requested_at)
+) ENGINE=InnoDB COMMENT='退款申请与积分冻结';
 
 CREATE TABLE IF NOT EXISTS beat_iap_notification (
-  id               BIGINT       NOT NULL COMMENT '雪花ID',
-  event_key        CHAR(64)     NOT NULL COMMENT '通知内容摘要，用于回调幂等去重',
-  event_type       VARCHAR(64)  NULL COMMENT '华为通知事件类型',
-  purchase_token   VARCHAR(512) NULL COMMENT '购买Token；禁止写入普通日志',
-  process_status   VARCHAR(20)  NOT NULL DEFAULT 'RECEIVED' COMMENT 'RECEIVED/PROCESSING/SUCCEEDED/FAILED',
-  retry_count      INT          NOT NULL DEFAULT 0,
-  last_error_code  VARCHAR(64)  NULL,
-  received_at      BIGINT       NOT NULL,
-  processed_at     BIGINT       NULL,
+  id BIGINT NOT NULL,
+  event_key CHAR(64) NOT NULL COMMENT '通知内容 SHA-256，幂等去重',
+  notification_type VARCHAR(64) NULL,
+  notification_subtype VARCHAR(64) NULL,
+  environment VARCHAR(10) NULL,
+  purchase_order_id VARCHAR(256) NULL,
+  process_status VARCHAR(16) NOT NULL COMMENT 'RECEIVED/SUCCEEDED/FAILED/IGNORED',
+  retry_count INT NOT NULL DEFAULT 0,
+  last_error_code VARCHAR(64) NULL,
+  payload TEXT NULL COMMENT '验签通过的原文，处理成功后清空，供失败重试',
+  received_at BIGINT NOT NULL,
+  processed_at BIGINT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_event_key (event_key),
-  KEY idx_status_received (process_status, received_at),
-  KEY idx_purchase_token (purchase_token(128))
-) ENGINE=InnoDB COMMENT='华为 IAP 回调幂等与处理状态（三期；不保存原始 JWS）';
+  KEY idx_status (process_status, received_at)
+) ENGINE=InnoDB COMMENT='IAP 回调收件箱';
 
--- ---------------------------------------------------------------------
--- 积分账户、流水、签到与兑换
--- ---------------------------------------------------------------------
+-- 积分
 CREATE TABLE IF NOT EXISTS beat_points_account (
-  user_id          BIGINT NOT NULL,
-  balance          BIGINT NOT NULL DEFAULT 0 COMMENT '可用积分；允许为负数以记录退款后的真实扣回结果',
-  current_streak   INT    NOT NULL DEFAULT 0 COMMENT '当前连续签到天数（最多按30天一轮）',
-  cycle_day        TINYINT NOT NULL DEFAULT 0 COMMENT '当前30天周期位置：0或1..30',
-  last_checkin_date DATE  NULL,
-  created_at       BIGINT NOT NULL,
-  updated_at       BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  balance BIGINT NOT NULL DEFAULT 0 COMMENT '总余额，退款扣回后可为负',
+  frozen BIGINT NOT NULL DEFAULT 0 COMMENT '退款审核中冻结；可用=balance-frozen',
+  cycle_day TINYINT NOT NULL DEFAULT 0 COMMENT '0 或 1..30',
+  last_checkin_date DATE NULL COMMENT '服务端北京时间',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (user_id)
-) ENGINE=InnoDB COMMENT='积分账户与签到周期状态（三期）';
+) ENGINE=InnoDB COMMENT='积分账户';
 
 CREATE TABLE IF NOT EXISTS beat_points_ledger (
   id             BIGINT       NOT NULL COMMENT '雪花ID',
@@ -94,20 +118,19 @@ CREATE TABLE IF NOT EXISTS beat_points_ledger (
 ) ENGINE=InnoDB COMMENT='积分变更流水（三期）';
 
 CREATE TABLE IF NOT EXISTS beat_points_checkin (
-  id               BIGINT      NOT NULL COMMENT '雪花ID',
-  user_id          BIGINT      NOT NULL,
-  checkin_date     DATE        NOT NULL COMMENT '按用户设备本地日期记账',
-  cycle_day        TINYINT     NOT NULL COMMENT '30天周期内第几天（1..30）',
-  vip_at_checkin   TINYINT(1)  NOT NULL DEFAULT 0,
-  daily_points     SMALLINT    NOT NULL DEFAULT 5 COMMENT '基础5分；会员基础签到加成20%后为6分',
-  milestone_points SMALLINT    NOT NULL DEFAULT 0 COMMENT '第7/15/30天额外10/20/30分；不参与会员加成',
-  total_points     SMALLINT    NOT NULL COMMENT '本次实际入账积分',
-  created_at       BIGINT      NOT NULL,
+  id BIGINT NOT NULL COMMENT '雪花ID',
+  user_id BIGINT NOT NULL,
+  checkin_date DATE NOT NULL COMMENT '服务端北京时间',
+  client_date DATE NULL COMMENT '客户端上报，仅排查用',
+  cycle_day TINYINT NOT NULL,
+  vip_at_checkin TINYINT(1) NOT NULL DEFAULT 0,
+  daily_points SMALLINT NOT NULL,
+  milestone_points SMALLINT NOT NULL DEFAULT 0,
+  total_points SMALLINT NOT NULL,
+  created_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_user_date (user_id, checkin_date),
-  UNIQUE KEY uk_user_cycle_day (user_id, checkin_date, cycle_day),
-  KEY idx_user_created (user_id, created_at)
-) ENGINE=InnoDB COMMENT='每日签到记录（三期；不支持补签）';
+  UNIQUE KEY uk_user_date (user_id, checkin_date)
+) ENGINE=InnoDB COMMENT='签到记录';
 
 CREATE TABLE IF NOT EXISTS beat_points_product (
   id               BIGINT        NOT NULL COMMENT '雪花ID',
@@ -134,7 +157,7 @@ CREATE TABLE IF NOT EXISTS beat_points_redemption (
   product_code       VARCHAR(64)  NOT NULL,
   points_cost        INT          NOT NULL,
   status             VARCHAR(20)  NOT NULL COMMENT 'PENDING/SUCCEEDED/FAILED/CANCELLED',
-  resulting_order_id BIGINT       NULL COMMENT '权益兑换生成的会员订单/发放记录ID',
+  grant_id           BIGINT       NULL COMMENT '会员权益发放记录ID',
   idempotency_key    VARCHAR(64)  NOT NULL,
   created_at         BIGINT       NOT NULL,
   completed_at       BIGINT       NULL,
@@ -144,68 +167,159 @@ CREATE TABLE IF NOT EXISTS beat_points_redemption (
   KEY idx_status_created (status, created_at)
 ) ENGINE=InnoDB COMMENT='积分商城兑换记录（三期）';
 
--- ---------------------------------------------------------------------
--- 工具箱与计薪扩展
--- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS beat_leave_ledger (
-  id                BIGINT       NOT NULL COMMENT '雪花ID',
-  user_id           BIGINT       NOT NULL,
-  leave_type        VARCHAR(24)  NOT NULL COMMENT 'COMPENSATORY/ANNUAL',
-  entry_type        VARCHAR(24)  NOT NULL COMMENT 'GRANT/USE/ADJUST/EXPIRE',
-  minutes_delta     INT          NOT NULL COMMENT '分钟；增加为正、使用或过期为负',
-  occurred_at       BIGINT       NOT NULL COMMENT '用户选择的发生时间，精确到分钟',
-  source_record_id  VARCHAR(64)  NULL COMMENT '关联加班记录、请假记录或导入记录',
-  note              VARCHAR(500) NULL,
-  created_at        BIGINT       NOT NULL,
-  updated_at        BIGINT       NOT NULL,
+CREATE TABLE IF NOT EXISTS beat_user_skin (
+  user_id BIGINT NOT NULL,
+  skin_code VARCHAR(64) NOT NULL,
+  redemption_id BIGINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (user_id, skin_code)
+) ENGINE=InnoDB COMMENT='已兑换皮肤';
+
+-- 以下为云同步实体（经 /v1/sync/push、pull 读写），列与一期同步表一致
+CREATE TABLE IF NOT EXISTS beat_leave_grant (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  leave_type VARCHAR(16) NOT NULL COMMENT 'COMPENSATORY/ANNUAL',
+  quantity INT NOT NULL COMMENT '调休=分钟；年假=半天数',
+  granted_on DATE NOT NULL,
+  expires_on DATE NULL,
+  source_record_id CHAR(36) NULL COMMENT '来源加班记录',
+  note VARCHAR(500) NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_user_type_time (user_id, leave_type, occurred_at),
-  KEY idx_user_source (user_id, source_record_id)
-) ENGINE=InnoDB COMMENT='调休与年假台账流水（三期；两类接口共用账本）';
+  KEY idx_user_type (user_id, leave_type, expires_on)
+) ENGINE=InnoDB COMMENT='调休/年假额度';
+
+CREATE TABLE IF NOT EXISTS beat_leave_usage (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  leave_type VARCHAR(16) NOT NULL,
+  quantity INT NOT NULL,
+  start_at BIGINT NOT NULL,
+  end_at BIGINT NOT NULL,
+  allocations JSON NOT NULL COMMENT '[{grantId,quantity}]，撤销时原路退回',
+  revoked TINYINT(1) NOT NULL DEFAULT 0,
+  note VARCHAR(500) NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_user_type (user_id, leave_type, start_at)
+) ENGINE=InnoDB COMMENT='假期使用记录';
 
 CREATE TABLE IF NOT EXISTS beat_reimbursement (
-  id             BIGINT        NOT NULL COMMENT '雪花ID',
-  user_id        BIGINT        NOT NULL,
-  category       VARCHAR(64)   NOT NULL,
-  amount_cents   BIGINT        NOT NULL COMMENT '报销金额（分）',
-  expense_date   DATE          NOT NULL,
-  status         VARCHAR(20)   NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/SUBMITTED/APPROVED/REJECTED/PAID/CANCELLED',
-  description    VARCHAR(500)  NULL,
-  attachment_key VARCHAR(512)  NULL COMMENT '可选凭证存储标识；无附件时为空',
-  created_at     BIGINT        NOT NULL,
-  updated_at     BIGINT        NOT NULL,
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  category VARCHAR(64) NOT NULL,
+  amount_cents BIGINT NOT NULL,
+  expense_date DATE NOT NULL,
+  status VARCHAR(16) NOT NULL COMMENT 'PENDING/IN_PROGRESS/PARTIAL/RECEIVED/CANCELLED',
+  receipts JSON NULL COMMENT '分笔到账 [{date,amountCents}]',
+  description VARCHAR(500) NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_user_expense (user_id, expense_date),
-  KEY idx_user_status (user_id, status)
-) ENGINE=InnoDB COMMENT='报销记录（三期）';
+  KEY idx_user_date (user_id, expense_date)
+) ENGINE=InnoDB COMMENT='报销';
 
-CREATE TABLE IF NOT EXISTS beat_salary_income_item (
-  id               BIGINT        NOT NULL COMMENT '雪花ID',
-  user_id          BIGINT        NOT NULL,
-  item_type        VARCHAR(24)   NOT NULL COMMENT 'PERFORMANCE/BONUS',
-  item_name        VARCHAR(100)  NOT NULL COMMENT '默认奖项或用户自定义名称',
-  income_month     DATE          NOT NULL COMMENT '归属月份，统一存该月1日；年终奖归属实际计入月份',
-  amount_cents     BIGINT        NOT NULL COMMENT '收入金额（分）',
-  paid_at          BIGINT        NULL COMMENT '实际到账时间（可空）',
-  note             VARCHAR(500)  NULL,
-  created_at       BIGINT        NOT NULL,
-  updated_at       BIGINT        NOT NULL,
+CREATE TABLE IF NOT EXISTS beat_salary_item (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  item_type VARCHAR(24) NOT NULL COMMENT 'PERFORMANCE/BONUS/CUSTOM_INCOME/LATE/EARLY_LEAVE/LEAVE/OTHER_DEDUCTION/CUSTOM_DEDUCTION',
+  item_name VARCHAR(100) NOT NULL,
+  amount_cents BIGINT NOT NULL COMMENT '恒为正，方向由 item_type 决定',
+  occurred_on DATE NOT NULL COMMENT '发放日或扣款日',
+  note VARCHAR(500) NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_user_month (user_id, income_month),
-  KEY idx_user_type (user_id, item_type)
-) ENGINE=InnoDB COMMENT='绩效与奖金收入（三期；参与当月及全年收入统计）';
+  KEY idx_user_date (user_id, occurred_on)
+) ENGINE=InnoDB COMMENT='奖金与扣款';
+
+CREATE TABLE IF NOT EXISTS beat_subsidy_rule (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  group_id CHAR(36) NOT NULL COMMENT '同一补贴的多个生效版本',
+  name VARCHAR(100) NOT NULL,
+  method VARCHAR(16) NOT NULL COMMENT 'MANUAL/MONTHLY/WORKDAY/SHIFT/HOURLY',
+  amount_cents BIGINT NOT NULL,
+  effective_from DATE NOT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_user_group (user_id, group_id, effective_from)
+) ENGINE=InnoDB COMMENT='补贴规则';
+
+CREATE TABLE IF NOT EXISTS beat_payslip (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  work_month CHAR(7) NOT NULL COMMENT '工资所属月份',
+  paid_date DATE NULL,
+  actual_net_cents BIGINT NOT NULL,
+  expected_net_cents BIGINT NULL COMMENT '核对时的预计值快照',
+  items JSON NOT NULL COMMENT '[{key,name,actualCents,expectedCents}]',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_user_month (user_id, work_month)
+) ENGINE=InnoDB COMMENT='工资条核对';
+
+CREATE TABLE IF NOT EXISTS beat_pay_preference (
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  payday TINYINT NULL COMMENT '1..31，短月取月末',
+  remind_time CHAR(5) NOT NULL DEFAULT '09:00',
+  settle_day TINYINT NULL COMMENT 'NULL=自然月',
+  settle_effective_from DATE NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_user (user_id)
+) ENGINE=InnoDB COMMENT='发薪日与结算周期（每用户一条）';
 
 CREATE TABLE IF NOT EXISTS beat_salary_scenario (
-  id             BIGINT        NOT NULL COMMENT '雪花ID',
-  user_id        BIGINT        NOT NULL,
-  scenario_name  VARCHAR(100)  NOT NULL,
-  inputs_json    JSON          NOT NULL COMMENT '前端计算场景输入快照',
-  result_json    JSON          NULL COMMENT '计算结果快照，可由服务端重算后写入',
-  created_at     BIGINT        NOT NULL,
-  updated_at     BIGINT        NOT NULL,
+  id CHAR(36) NOT NULL,
+  user_id BIGINT NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  deleted TINYINT(1) NOT NULL DEFAULT 0,
+  client_updated_at BIGINT NULL,
+  origin_device_id VARCHAR(64) NULL,
+  scenario_name VARCHAR(100) NOT NULL,
+  inputs_json JSON NOT NULL,
+  result_json JSON NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
   PRIMARY KEY (id),
   KEY idx_user_updated (user_id, updated_at)
-) ENGINE=InnoDB COMMENT='计薪工具方案保存（三期）';
+) ENGINE=InnoDB COMMENT='薪资方案';
 
 -- ---------------------------------------------------------------------
 -- 初始化已确认的积分商城商品。UI 皮肤商品先保持关闭，价格与皮肤款式确认后再启用。
@@ -219,12 +333,12 @@ VALUES
   (900300003, 'UI_SKIN_TBD', 'UI_SKIN', 'UI皮肤（待定）', NULL, NULL, NULL, 1, 0, 30, UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000, UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000)
 ON DUPLICATE KEY UPDATE product_code = VALUES(product_code);
 
--- 开发联调：正式确定开发者 user_id 后，执行以下语句授予终身 VIP。
--- INSERT INTO beat_membership
---   (user_id, tier_code, status, effective_at, expires_at, permanent, source_order_id, created_at, updated_at)
--- VALUES
---   (123456789, 'LIFETIME', 'ACTIVE', UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000,
---    NULL, 1, NULL, UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000, UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000)
--- ON DUPLICATE KEY UPDATE
---   tier_code = 'LIFETIME', status = 'ACTIVE', permanent = 1,
---   expires_at = NULL, updated_at = UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000;
+-- 按班次补贴的逐条选择（本句只能执行一次）
+ALTER TABLE beat_work_record ADD COLUMN subsidy_json JSON NULL COMMENT '[{groupId,amountCents}]';
+
+-- 开发者终身 VIP：把 123456789 换成实际 user_id 后执行
+-- INSERT INTO beat_membership_grant (id,user_id,source_type,source_id,duration_unit,granted_at)
+--   VALUES (900400001,123456789,'ADMIN','developer','PERMANENT',UNIX_TIMESTAMP()*1000);
+-- INSERT INTO beat_membership (user_id,permanent,expires_at,updated_at)
+--   VALUES (123456789,1,NULL,UNIX_TIMESTAMP()*1000)
+--   ON DUPLICATE KEY UPDATE permanent=1, expires_at=NULL;

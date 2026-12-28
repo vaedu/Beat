@@ -5,7 +5,20 @@ import com.beat.pay.dto.phase3.Phase3ActionRequest;
 import com.beat.pay.dto.phase3.Phase3PageVO;
 import com.beat.pay.dto.phase3.Phase3StatusVO;
 import com.beat.pay.service.Phase3Service;
+import com.beat.pay.dto.query.PageQuery;
+import com.beat.pay.security.UserContext;
+import com.beat.pay.service.MembershipService;
+import com.beat.pay.service.PointsService;
+import com.beat.pay.dto.phase3.CheckInRequest;
+import com.beat.pay.dto.phase3.CheckInVO;
+import com.beat.pay.dto.phase3.MembershipVO;
+import com.beat.pay.dto.phase3.PointsOverviewVO;
+import com.beat.pay.dto.phase3.RedeemRequest;
+import com.beat.pay.dto.phase3.RedeemVO;
+import com.beat.pay.dto.phase3.StoreProductVO;
 import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,15 +26,17 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Phase-three route skeleton. Service methods intentionally remain TODO stubs. */
+/** 三期接口：会员与积分已实现，其余仍为 TODO */
 @RestController
 @RequestMapping("/v3")
 @RequiredArgsConstructor
 public class Phase3Controller {
     private final Phase3Service phase3Service;
+    private final MembershipService membershipService;
+    private final PointsService pointsService;
 
     @GetMapping("/membership")
-    public Result<Phase3StatusVO> membership() { return Result.ok(phase3Service.membership()); }
+    public Result<MembershipVO> membership() { return Result.ok(membershipService.get(UserContext.userId())); }
 
     @PostMapping("/membership/purchase-confirmations")
     public Result<Phase3StatusVO> confirmPurchase(@Valid @RequestBody Phase3ActionRequest request) {
@@ -34,17 +49,22 @@ public class Phase3Controller {
     }
 
     @GetMapping("/points")
-    public Result<Phase3PageVO> points() { return Result.ok(phase3Service.points()); }
+    public Result<PointsOverviewVO> points(@Valid @ModelAttribute PageQuery query) {
+        return Result.ok(pointsService.overview(UserContext.userId(), query.getPage(), query.getSize()));
+    }
 
     @PostMapping("/points/check-ins")
-    public Result<Phase3StatusVO> checkIn() { return Result.ok(phase3Service.checkIn()); }
+    public Result<CheckInVO> checkIn(@RequestBody(required = false) CheckInRequest request) {
+        return Result.ok(pointsService.checkIn(UserContext.userId(),
+                request == null ? null : request.clientDate()));
+    }
 
     @GetMapping("/points/store")
-    public Result<Phase3PageVO> pointStore() { return Result.ok(phase3Service.pointStore()); }
+    public Result<List<StoreProductVO>> pointStore() { return Result.ok(pointsService.store()); }
 
     @PostMapping("/points/redemptions")
-    public Result<Phase3StatusVO> redeem(@Valid @RequestBody Phase3ActionRequest request) {
-        return Result.ok(phase3Service.redeem(request));
+    public Result<RedeemVO> redeem(@Valid @RequestBody RedeemRequest request) {
+        return Result.ok(pointsService.redeem(UserContext.userId(), request));
     }
 
     @GetMapping("/leave/compensatory")

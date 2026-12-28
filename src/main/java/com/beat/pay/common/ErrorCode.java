@@ -39,6 +39,10 @@ public enum ErrorCode {
     EXCHANGE_CURRENCY_UNSUPPORTED(70002, 400, "不支持的币种"),
     EXCHANGE_AMOUNT_TOO_SMALL(70003, 400, "换算金额低于最小值"),
     ATTACHMENT_INVALID(70101, 400, "附件格式或大小不符合要求"),
+    POINTS_INSUFFICIENT(80003, 422, "可用积分不足"),
+    POINTS_PRODUCT_UNAVAILABLE(80004, 404, "积分商品不存在或未启用"),
+    LIFETIME_NO_REDEEM(80005, 409, "终身会员无需兑换"),
+    SKIN_ALREADY_OWNED(80006, 409, "已拥有该皮肤"),
     INTERNAL_ERROR(90001, 500, "服务内部错误"),
     SERVICE_UNAVAILABLE(90002, 503, "服务暂不可用");
 

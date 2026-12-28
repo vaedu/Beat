@@ -14,7 +14,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     /** 免登录的公开接口：不校验 Token，改为按 IP 限流（接口文档 V1.5） */
     private static final String[] PUBLIC_PATHS = {
-            "/v2/config/holidays", "/v2/config/exchange-rates", "/v2/tools/exchange"
+            "/v2/config/holidays", "/v2/config/exchange-rates", "/v2/tools/exchange",
+            "/v3/membership/products"
     };
 
     private final AuthInterceptor authInterceptor;

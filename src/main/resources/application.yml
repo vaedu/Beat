@@ -81,6 +81,9 @@ beat:
       jwt-pri-key-path: ${JWT_PRI_KEY_PATH:}
       kid: ${KID:}
       iss-id: ${ISS_ID:}
+  membership:
+    pioneer-end-at: ${PIONEER_END_AT:}        # 先锋版停售时间（毫秒），未配置则不下发
+    test-product-enabled: ${VIP_TEST_ENABLED:false}
   biz:
     sync:
       max-changes-per-push: 100
