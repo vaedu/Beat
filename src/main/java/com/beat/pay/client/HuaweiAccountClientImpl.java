@@ -56,7 +56,6 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 			infoParams.add("access_token", accessToken);
 			infoParams.add("getNickName", "1");        // 获取昵称
 			infoParams.add("headPictureURL", "1");     // 获取头像
-			log.info("华为换取用户信息参数{}",infoParams);
 			ResponseEntity<HuaweiUserInfoResponse> infoResponse = restClient.post()
 					.uri(props.getUserInfoUrl())
 					.contentType(MediaType.APPLICATION_FORM_URLENCODED)
@@ -79,7 +78,7 @@ public class HuaweiAccountClientImpl implements HuaweiAccountClient {
 			);
 			// 昵称、头像可能没有（没授权 profile 时），取不到就是 null，不能直接 .toString()
 			String unionId = infoBody.getUnionId();
-			String openId = infoBody.getUnionId();
+			String openId = infoBody.getOpenId();
 			if (unionId == null) {
 				log.warn("华为用户信息中没有 unionID，响应字段: {}", list);
 				throw new BizException(ErrorCode.HUAWEI_AUTH_FAILED);

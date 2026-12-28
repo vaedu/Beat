@@ -29,14 +29,16 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .addPathPatterns(PUBLIC_PATHS);
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns("/v1/auth/huawei/login", "/v1/auth/token/refresh", "/actuator/health")
+                .excludePathPatterns("/v1/auth/huawei/login", "/v1/auth/token/refresh", "/actuator/health","/v3/iap/notifications")
                 .excludePathPatterns(PUBLIC_PATHS);
         // 云同步同意校验：业务数据接口必须已同意；账号管理与同意/清除接口不受限（PRV-010）
         registry.addInterceptor(consentInterceptor)
                 .addPathPatterns("/v1/sync/**", "/v1/migrations/**", "/v1/timer/**", "/v1/settings",
                         "/v1/work-records/**", "/v1/goals", "/v1/schedules", "/v1/payrolls",
                         "/v1/notifications", "/v1/devices/**",
-                        "/v2/stats/**", "/v2/backup/**")  // 二期：统计对账、云端备份导出属业务数据，需同意
+                        "/v2/stats/**", "/v2/backup/**",  // 二期：统计对账、云端备份导出属业务数据，需同意
+                        // 三期：假期台账、报销、薪资方案经同步写入云端，读取同样需同意（会员、积分不属于云同步数据）
+                        "/v3/leave/**", "/v3/reimbursements/**", "/v3/salary-scenarios/**")
                 .excludePathPatterns("/v1/sync/consent", "/v1/sync/data");
     }
 }
