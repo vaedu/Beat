@@ -1,12 +1,13 @@
-package com.beat.pay.service;
+package com.beat.pay.service.impl;
 
 import com.beat.pay.dto.phase3.Phase3ActionRequest;
 import com.beat.pay.dto.phase3.Phase3PageVO;
 import com.beat.pay.dto.phase3.Phase3StatusVO;
+import com.beat.pay.service.Phase3Service;
 import org.springframework.stereotype.Service;
 
 @Service
-public class Phase3ServiceStub implements Phase3Service {
+public class Phase3ServiceImpl implements Phase3Service {
     private UnsupportedOperationException todo() {
         return new UnsupportedOperationException("TODO: implement phase-three business logic");
     }
