@@ -91,6 +91,29 @@ CREATE TABLE IF NOT EXISTS beat_iap_notification (
   KEY idx_status (process_status, received_at)
 ) ENGINE=InnoDB COMMENT='IAP 回调收件箱';
 
+CREATE TABLE IF NOT EXISTS beat_membership_product (
+  product_id     VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'AGC 商品ID，区分大小写',
+  kind           VARCHAR(24)  NOT NULL COMMENT 'NON_RENEWING/NON_CONSUMABLE',
+  duration_unit  VARCHAR(16)  NOT NULL COMMENT 'MONTH/YEAR/DAY/PERMANENT',
+  duration_value INT          NOT NULL DEFAULT 0,
+  sort_order     INT          NOT NULL DEFAULT 0,
+  enabled        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否在售；停用不影响已付款订单发货（VIP_TEST 除外）',
+  sale_end_at    BIGINT       NULL COMMENT '停售时间（毫秒）',
+  created_at     BIGINT       NOT NULL,
+  updated_at     BIGINT       NOT NULL,
+  PRIMARY KEY (product_id)
+) ENGINE=InnoDB COMMENT='会员商品（价格由华为返回，不存库）';
+
+INSERT INTO beat_membership_product
+  (product_id,kind,duration_unit,duration_value,sort_order,enabled,sale_end_at,created_at,updated_at)
+VALUES
+  ('VIP_1M','NON_RENEWING','MONTH',1,10,1,NULL,UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000),
+  ('VIP_1Y','NON_RENEWING','YEAR',1,20,1,NULL,UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000),
+  ('VIP_Per','NON_CONSUMABLE','PERMANENT',0,30,1,NULL,UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000),
+  ('VIP_XF','NON_CONSUMABLE','PERMANENT',0,40,0,NULL,UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000),
+  ('VIP_TEST','NON_RENEWING','DAY',1,90,0,NULL,UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)
+ON DUPLICATE KEY UPDATE product_id=product_id;
+
 -- 积分
 CREATE TABLE IF NOT EXISTS beat_points_account (
   user_id BIGINT NOT NULL,
