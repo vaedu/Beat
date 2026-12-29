@@ -1,6 +1,8 @@
 package com.beat.pay.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beat.pay.dto.phase3.MembershipVO;
+import com.beat.pay.entity.BeatMembership;
 import com.beat.pay.mapper.BeatMembershipGrantMapper;
 import com.beat.pay.mapper.BeatMembershipMapper;
 import com.beat.pay.service.MembershipService;
@@ -15,10 +17,11 @@ public class MembershipServiceImpl implements MembershipService {
     private final BeatMembershipMapper membershipMapper;
     private final BeatMembershipGrantMapper grantMapper;
 
-    /** TODO: 读当前权益缓存；active = 永久或未到期 */
     @Override
     public MembershipVO get(Long userId) {
-        throw new UnsupportedOperationException("TODO: get");
+        BeatMembership membership = membershipMapper.selectOne(new LambdaQueryWrapper<BeatMembership>().eq(BeatMembership::getUserId, userId));
+        if (membership == null) return new MembershipVO(false, false, null);
+        return new MembershipVO(true, membership.getPermanent(), membership.getExpiresAt());
     }
 
     /** TODO: 锁定用户会员行，写发放记录（来源唯一键保证幂等），重算缓存 */
