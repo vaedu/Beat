@@ -5,7 +5,7 @@ import com.beat.pay.dto.phase3.PurchaseConfirmRequest;
 import com.beat.pay.dto.phase3.PurchaseConfirmVO;
 import com.beat.pay.dto.phase3.Phase3PageVO;
 
-/** Business-layer seams for phase three. Every method is an intentional TODO stub. */
+/** Business-layer seams for phase three. */
 public interface Phase3Service {
     PurchaseConfirmVO confirmPurchase(PurchaseConfirmRequest request);
     void iapNotification(IapNotificationRequest request);
