@@ -1,9 +1,10 @@
 package com.beat.pay.controller;
 
+import com.beat.pay.dto.iap.IapNotificationRequest;
+import com.beat.pay.dto.phase3.PurchaseConfirmRequest;
+import com.beat.pay.dto.phase3.PurchaseConfirmVO;
 import com.beat.pay.common.Result;
-import com.beat.pay.dto.phase3.Phase3ActionRequest;
 import com.beat.pay.dto.phase3.Phase3PageVO;
-import com.beat.pay.dto.phase3.Phase3StatusVO;
 import com.beat.pay.service.Phase3Service;
 import com.beat.pay.dto.query.PageQuery;
 import com.beat.pay.security.UserContext;
@@ -39,13 +40,14 @@ public class Phase3Controller {
     public Result<MembershipVO> membership() { return Result.ok(membershipService.get(UserContext.userId())); }
 
     @PostMapping("/membership/purchase-confirmations")
-    public Result<Phase3StatusVO> confirmPurchase(@Valid @RequestBody Phase3ActionRequest request) {
+    public Result<PurchaseConfirmVO> confirmPurchase(@Valid @RequestBody PurchaseConfirmRequest request) {
         return Result.ok(phase3Service.confirmPurchase(request));
     }
 
     @PostMapping("/iap/notifications")
-    public Result<Phase3StatusVO> iapNotification(@RequestBody Phase3ActionRequest request) {
-        return Result.ok(phase3Service.iapNotification(request));
+    public Result<Void> iapNotification(@Valid @RequestBody IapNotificationRequest request) {
+        phase3Service.iapNotification(request);
+        return Result.ok(null);
     }
 
     @GetMapping("/points")
