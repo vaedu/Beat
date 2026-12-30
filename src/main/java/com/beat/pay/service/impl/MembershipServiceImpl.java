@@ -21,10 +21,10 @@ public class MembershipServiceImpl implements MembershipService {
     public MembershipVO get(Long userId) {
         long now = System.currentTimeMillis();
         BeatMembership membership = membershipMapper.selectOne(new LambdaQueryWrapper<BeatMembership>().eq(BeatMembership::getUserId, userId));
-        if (membership == null) return new MembershipVO(false, false, null);
-        if (membership.getExpiresAt() != null && membership.getExpiresAt() < now)
-            return new MembershipVO(false, false, membership.getExpiresAt());
-        return new MembershipVO(true, membership.getPermanent(), membership.getExpiresAt());
+        boolean permanent = Boolean.TRUE.equals(membership.getPermanent());
+        boolean active = permanent
+                || (membership.getExpiresAt() != null && membership.getExpiresAt() > now);
+        return new MembershipVO(active, permanent, membership.getExpiresAt());
     }
 
     /** TODO: 锁定用户会员行，写发放记录（来源唯一键保证幂等），重算缓存 */
