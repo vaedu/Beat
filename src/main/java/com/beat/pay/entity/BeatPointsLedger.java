@@ -1,6 +1,7 @@
 package com.beat.pay.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.beat.pay.enums.PointsChangeType;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -13,7 +14,7 @@ public class BeatPointsLedger extends CreatedOnlyEntity {
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long userId;
-    private String changeType;
+    private PointsChangeType changeType;
     private Long pointsDelta;
     private Long balanceAfter;
     private String businessKey;
