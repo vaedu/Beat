@@ -105,7 +105,7 @@ public class PointsServiceImpl implements PointsService {
         checkin.setDailyPoints(dailyPoints);
         Integer milestonePoints = 0;// 里程碑积分
         int thisCycleDay = 1;// 连续签到周期第几天
-        // 若上次签到日期+1为今天则代表是连续签到
+        // 若上次签到日期+1为今天则代表是连续签到 若用户为空则直接判定未连续签到
         if (account!= null && today.equals(date.minusDays(1))) {
             // 按上次连续签到的周期的日期算本次连签日期及奖励积分
             if (cycleDay != 0 && cycleDay < 30) {
@@ -179,9 +179,9 @@ public class PointsServiceImpl implements PointsService {
     }
 
 
-    /** TODO: 只返回启用且已定价的商品 */
+    /** TODO: 只返回启用且已定价的商品；owned 按当前用户的 beat_user_skin 判断 */
     @Override
-    public List<StoreProductVO> store() {
+    public List<StoreProductVO> store(Long userId) {
         throw new UnsupportedOperationException("TODO: store");
     }
 

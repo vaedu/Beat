@@ -13,4 +13,8 @@ public record StoreProductVO(
         /* 兑换所需积分 */
         int pointsCost,
         /* 会员天数（会员时长类商品为 1 或 7 等），皮肤类商品为 null */
-        Integer durationDays) {}
+        Integer durationDays,
+        /* 皮肤标识，如 JOURNAL / MECHANICAL；会员时长类商品为 null */
+        String skinCode,
+        /* 当前用户是否已拥有该皮肤；会员时长类商品恒为 false */
+        boolean owned) {}

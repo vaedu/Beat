@@ -14,7 +14,7 @@ public interface PointsService {
 
     CheckInVO checkIn(Long userId, LocalDate clientDate);
 
-    List<StoreProductVO> store();
+    List<StoreProductVO> store(Long userId);
 
     RedeemVO redeem(Long userId, RedeemRequest request);
 }

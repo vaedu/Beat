@@ -62,7 +62,7 @@ public class Phase3Controller {
     }
 
     @GetMapping("/points/store")
-    public Result<List<StoreProductVO>> pointStore() { return Result.ok(pointsService.store()); }
+    public Result<List<StoreProductVO>> pointStore() { return Result.ok(pointsService.store(UserContext.userId())); }
 
     @PostMapping("/points/redemptions")
     public Result<RedeemVO> redeem(@Valid @RequestBody RedeemRequest request) {
