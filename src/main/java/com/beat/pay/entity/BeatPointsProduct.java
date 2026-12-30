@@ -1,6 +1,7 @@
 package com.beat.pay.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.beat.pay.enums.PointsProductType;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -13,7 +14,7 @@ public class BeatPointsProduct extends BaseEntity {
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private String productCode;
-    private String productType;
+    private PointsProductType productType;
     private String name;
     private Integer pointsCost;
     private Integer durationDays;

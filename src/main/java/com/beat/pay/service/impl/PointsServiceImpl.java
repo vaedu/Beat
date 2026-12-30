@@ -3,15 +3,16 @@ package com.beat.pay.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.beat.pay.common.BizException;
+import com.beat.pay.common.ErrorCode;
 import com.beat.pay.common.PageResult;
 import com.beat.pay.dto.phase3.*;
-import com.beat.pay.entity.BeatPointsAccount;
-import com.beat.pay.entity.BeatPointsCheckin;
-import com.beat.pay.entity.BeatPointsLedger;
-import com.beat.pay.enums.PointsChangeType;
+import com.beat.pay.entity.*;
+import com.beat.pay.enums.*;
 import com.beat.pay.mapper.*;
 import com.beat.pay.service.MembershipService;
 import com.beat.pay.service.PointsService;
+import com.beat.pay.util.IdempotencyHelper;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -33,6 +36,7 @@ public class PointsServiceImpl implements PointsService {
     private final BeatPointsRedemptionMapper redemptionMapper;
     private final BeatUserSkinMapper skinMapper;
     private final MembershipService membershipService;
+    private final IdempotencyHelper idempotencyHelper;
 
     @Override
     public PointsOverviewVO overview(Long userId, int page, int size) {
@@ -153,7 +157,7 @@ public class PointsServiceImpl implements PointsService {
         // 构建积分变更流水
         BeatPointsLedger ledger = createLedger(userId,totalPoints, balance, today, now,PointsChangeType.CHECK_IN);
         ledgerMapper.insert(ledger);
-        return new CheckInVO(today,cycleDay,dailyPoints,milestonePoints,totalPoints, balance);
+        return new CheckInVO(today, thisCycleDay, dailyPoints, milestonePoints, totalPoints, balance);
     }
 
     /**
@@ -178,17 +182,111 @@ public class PointsServiceImpl implements PointsService {
         return ledger;
     }
 
-
-    /** TODO: 只返回启用且已定价的商品；owned 按当前用户的 beat_user_skin 判断 */
     @Override
     public List<StoreProductVO> store(Long userId) {
-        throw new UnsupportedOperationException("TODO: store");
+        List<BeatPointsProduct> products = productMapper.selectList(new LambdaQueryWrapper<BeatPointsProduct>()
+                .eq(BeatPointsProduct::getEnabled, true)
+                .isNotNull(BeatPointsProduct::getPointsCost)
+                .orderByAsc(BeatPointsProduct::getSortOrder));
+        Set<String> ownedSkins = skinMapper.selectList(
+                        new LambdaQueryWrapper<BeatUserSkin>()
+                                .eq(BeatUserSkin::getUserId, userId))
+                .stream()
+                .map(BeatUserSkin::getSkinCode)
+                .collect(Collectors.toSet());
+        return products.stream()
+                .map(product -> new StoreProductVO(
+                        product.getProductCode(),
+                        product.getName(),
+                        product.getProductType(),
+                        product.getPointsCost(),
+                        product.getDurationDays(),
+                        product.getSkinCode(),
+                        ownedSkins.contains(product.getProductCode())))
+                .collect(Collectors.toList());
     }
 
-    /** TODO: 锁账户；按 idempotencyKey 幂等；终身会员不可兑换会员商品；校验可用积分；扣分、记流水、发权益同一事务 */
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public RedeemVO redeem(Long userId, RedeemRequest request) {
-        throw new UnsupportedOperationException("TODO: redeem");
+        return idempotencyHelper.execute(userId, ReceiptType.POINTS_REDEMPTION,
+                request.idempotencyKey(), request, RedeemVO.class,
+                () -> doRedeem(userId, request));
+    }
+
+    private RedeemVO doRedeem(Long userId, RedeemRequest request) {
+        // 对发起扣分的账户进行锁定
+        BeatPointsAccount account = accountMapper.selectOne(
+                new LambdaQueryWrapper<BeatPointsAccount>()
+                        .eq(BeatPointsAccount::getUserId, userId)
+                        .last("FOR UPDATE"));
+        // 获取会员权益
+        MembershipVO membershipVO = membershipService.get(userId);
+        // 是否终身会员
+        boolean isPermanent = membershipVO != null && membershipVO.permanent();
+        // 根据商品编号进行查询商品信息
+        BeatPointsProduct product = productMapper.selectOne(new LambdaQueryWrapper<BeatPointsProduct>()
+                .eq(BeatPointsProduct::getProductCode, request.productCode()));
+        PointsProductType productType = product.getProductType();
+        if (isPermanent) {
+            // 判断终身会员所要兑换的物品是否是会员商品
+            if (productType.equals(PointsProductType.MEMBERSHIP_DURATION)) {
+                throw new BizException(ErrorCode.LIFETIME_NO_REDEEM, "终身会员不可兑换会员商品");
+            }
+        }
+        // 校验可用积分
+        if (account.getBalance() < product.getPointsCost()) {
+            throw new BizException(ErrorCode.POINTS_INSUFFICIENT);
+        }
+        // 对账户进行扣分
+        long balance = account.getBalance() - product.getPointsCost();
+        accountMapper.update(new LambdaUpdateWrapper<BeatPointsAccount>()
+                .eq(BeatPointsAccount::getUserId, userId)
+                .set(BeatPointsAccount::getBalance, balance));
+        // 构建积分变更流水
+        long now = System.currentTimeMillis();
+        BeatPointsLedger ledger = createLedger(userId, product.getPointsCost(), balance, LocalDate.now(ZoneId.of(
+                "Asia/Shanghai")),
+                now, PointsChangeType.REDEMPTION);
+        ledgerMapper.insert(ledger);
+        // 构建积分兑换记录
+        BeatPointsRedemption redemption = createRedemption(userId, request, product, now);
+        redemptionMapper.insert(redemption);
+        // 发放权益
+        if (productType.equals(PointsProductType.MEMBERSHIP_DURATION)) {
+            // 对会员时长进行添加
+            Long grantId = membershipService.grant(userId, MembershipSourceType.POINTS.name(), String.valueOf(redemption.getId()),
+                    MembershipDurationUnit.DAY.name(), product.getDurationDays(), now);
+            redemption.setGrantId(grantId);
+            redemption.setStatus(RedemptionStatus.SUCCEEDED);
+            redemption.setCompletedAt(System.currentTimeMillis());
+            redemptionMapper.updateById(redemption);
+        }else {
+            // 添加拥有皮肤
+            BeatUserSkin skin = new BeatUserSkin();
+            skin.setRedemptionId(redemption.getId());
+            skin.setSkinCode(product.getSkinCode());
+            skin.setUserId(userId);
+            skin.setCreatedAt(System.currentTimeMillis());
+            skinMapper.insert(skin);
+            // 修改状态
+            redemption.setStatus(RedemptionStatus.SUCCEEDED);
+            redemption.setCompletedAt(System.currentTimeMillis());
+            redemptionMapper.updateById(redemption);
+        }
+        return new RedeemVO(String.valueOf(redemption.getId()),balance,membershipService.get(userId));
+    }
+
+    private static @NonNull BeatPointsRedemption createRedemption(Long userId, RedeemRequest request,
+                                                                  BeatPointsProduct product, long now) {
+        BeatPointsRedemption redemption = new BeatPointsRedemption();
+        redemption.setUserId(userId);
+        redemption.setProductId(product.getId());
+        redemption.setProductCode(product.getProductCode());
+        redemption.setPointsCost(redemption.getPointsCost());
+        redemption.setStatus(RedemptionStatus.PENDING);
+        redemption.setIdempotencyKey(request.idempotencyKey());
+        redemption.setCreatedAt(now);
+        return redemption;
     }
 }

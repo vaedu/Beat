@@ -1,6 +1,7 @@
 package com.beat.pay.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.beat.pay.enums.RedemptionStatus;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -16,7 +17,7 @@ public class BeatPointsRedemption extends CreatedOnlyEntity {
     private Long productId;
     private String productCode;
     private Integer pointsCost;
-    private String status;
+    private RedemptionStatus status;
     private Long grantId;
     private String idempotencyKey;
     private Long completedAt;

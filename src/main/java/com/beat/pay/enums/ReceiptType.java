@@ -4,5 +4,6 @@ package com.beat.pay.enums;
 public enum ReceiptType {
     REQUEST,
     CHANGE,
-    MIGRATION_BATCH
+    MIGRATION_BATCH,
+    POINTS_REDEMPTION
 }
