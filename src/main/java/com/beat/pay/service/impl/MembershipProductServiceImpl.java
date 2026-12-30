@@ -24,9 +24,9 @@ public class MembershipProductServiceImpl implements MembershipProductService {
         List<BeatMembershipProduct> list = productMapper.selectList(new LambdaQueryWrapper<BeatMembershipProduct>()
                 .and(w -> w.isNull(BeatMembershipProduct::getSaleEndAt)
                         .or()
-                        .lt(BeatMembershipProduct::getSaleEndAt, now))
+                        .gt(BeatMembershipProduct::getSaleEndAt, now))
                 .eq(BeatMembershipProduct::getEnabled, true)
-                .orderByDesc(BeatMembershipProduct::getSortOrder)
+                .orderByAsc(BeatMembershipProduct::getSortOrder)
         );
         // 对查出来的数据进行处理
         List<MembershipProductsVO.Item> resultList = new ArrayList<>();
