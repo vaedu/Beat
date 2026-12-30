@@ -110,7 +110,7 @@ public class PointsServiceImpl implements PointsService {
         Integer milestonePoints = 0;// 里程碑积分
         int thisCycleDay = 1;// 连续签到周期第几天
         // 若上次签到日期+1为今天则代表是连续签到 若用户为空则直接判定未连续签到
-        if (account!= null && today.equals(date.minusDays(1))) {
+        if (account!= null && today.minusDays(1).equals(date)) {
             // 按上次连续签到的周期的日期算本次连签日期及奖励积分
             if (cycleDay != 0 && cycleDay < 30) {
                  thisCycleDay = cycleDay + 1;
@@ -202,7 +202,7 @@ public class PointsServiceImpl implements PointsService {
                         product.getPointsCost(),
                         product.getDurationDays(),
                         product.getSkinCode(),
-                        ownedSkins.contains(product.getProductCode())))
+                        ownedSkins.contains(product.getSkinCode())))
                 .collect(Collectors.toList());
     }
 
@@ -226,7 +226,14 @@ public class PointsServiceImpl implements PointsService {
         boolean isPermanent = membershipVO != null && membershipVO.permanent();
         // 根据商品编号进行查询商品信息
         BeatPointsProduct product = productMapper.selectOne(new LambdaQueryWrapper<BeatPointsProduct>()
-                .eq(BeatPointsProduct::getProductCode, request.productCode()));
+                .eq(BeatPointsProduct::getProductCode, request.productCode())
+                .eq(BeatPointsProduct::getEnabled, true));
+        if (product == null) {
+            throw new BizException(ErrorCode.POINTS_PRODUCT_UNAVAILABLE);
+        }
+        if (account == null) {
+            throw new BizException(ErrorCode.POINTS_INSUFFICIENT);
+        }
         PointsProductType productType = product.getProductType();
         if (isPermanent) {
             // 判断终身会员所要兑换的物品是否是会员商品
@@ -235,32 +242,39 @@ public class PointsServiceImpl implements PointsService {
             }
         }
         // 校验可用积分
-        if (account.getBalance() < product.getPointsCost()) {
+        if (account.getBalance() - account.getFrozen() < product.getPointsCost()) {
             throw new BizException(ErrorCode.POINTS_INSUFFICIENT);
+        }
+        // 校验是否已拥有该皮肤
+        if (productType.equals(PointsProductType.UI_SKIN)
+                && skinMapper.selectCount(new LambdaQueryWrapper<BeatUserSkin>()
+                .eq(BeatUserSkin::getUserId, userId)
+                .eq(BeatUserSkin::getSkinCode, product.getSkinCode())) > 0) {
+            throw new BizException(ErrorCode.SKIN_ALREADY_OWNED);
         }
         // 对账户进行扣分
         long balance = account.getBalance() - product.getPointsCost();
         accountMapper.update(new LambdaUpdateWrapper<BeatPointsAccount>()
                 .eq(BeatPointsAccount::getUserId, userId)
                 .set(BeatPointsAccount::getBalance, balance));
-        // 构建积分变更流水
+
         long now = System.currentTimeMillis();
-        BeatPointsLedger ledger = createLedger(userId, product.getPointsCost(), balance, LocalDate.now(ZoneId.of(
-                "Asia/Shanghai")),
-                now, PointsChangeType.REDEMPTION);
-        ledgerMapper.insert(ledger);
         // 构建积分兑换记录
         BeatPointsRedemption redemption = createRedemption(userId, request, product, now);
         redemptionMapper.insert(redemption);
+        // 构建积分变更流水
+        BeatPointsLedger ledger = createLedger(userId, -product.getPointsCost(), balance,
+                LocalDate.now(ZoneId.of("Asia/Shanghai")), now, PointsChangeType.REDEMPTION);
+        ledger.setBusinessKey(String.valueOf(redemption.getId()));
+        ledgerMapper.insert(ledger);
+
         // 发放权益
         if (productType.equals(PointsProductType.MEMBERSHIP_DURATION)) {
             // 对会员时长进行添加
-            Long grantId = membershipService.grant(userId, MembershipSourceType.POINTS.name(), String.valueOf(redemption.getId()),
-                    MembershipDurationUnit.DAY.name(), product.getDurationDays(), now);
+            Long grantId = membershipService.grant(userId, MembershipSourceType.POINTS,
+                    String.valueOf(redemption.getId()),
+                    MembershipDurationUnit.DAY, product.getDurationDays(), now);
             redemption.setGrantId(grantId);
-            redemption.setStatus(RedemptionStatus.SUCCEEDED);
-            redemption.setCompletedAt(System.currentTimeMillis());
-            redemptionMapper.updateById(redemption);
         }else {
             // 添加拥有皮肤
             BeatUserSkin skin = new BeatUserSkin();
@@ -269,12 +283,12 @@ public class PointsServiceImpl implements PointsService {
             skin.setUserId(userId);
             skin.setCreatedAt(System.currentTimeMillis());
             skinMapper.insert(skin);
-            // 修改状态
-            redemption.setStatus(RedemptionStatus.SUCCEEDED);
-            redemption.setCompletedAt(System.currentTimeMillis());
-            redemptionMapper.updateById(redemption);
         }
-        return new RedeemVO(String.valueOf(redemption.getId()),balance,membershipService.get(userId));
+        // 修改状态
+        redemption.setStatus(RedemptionStatus.SUCCEEDED);
+        redemption.setCompletedAt(System.currentTimeMillis());
+        redemptionMapper.updateById(redemption);
+        return new RedeemVO(String.valueOf(redemption.getId()), balance, membershipService.get(userId));
     }
 
     private static @NonNull BeatPointsRedemption createRedemption(Long userId, RedeemRequest request,
@@ -283,7 +297,7 @@ public class PointsServiceImpl implements PointsService {
         redemption.setUserId(userId);
         redemption.setProductId(product.getId());
         redemption.setProductCode(product.getProductCode());
-        redemption.setPointsCost(redemption.getPointsCost());
+        redemption.setPointsCost(product.getPointsCost());
         redemption.setStatus(RedemptionStatus.PENDING);
         redemption.setIdempotencyKey(request.idempotencyKey());
         redemption.setCreatedAt(now);
