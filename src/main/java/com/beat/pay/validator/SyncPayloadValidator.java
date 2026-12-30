@@ -84,7 +84,7 @@ public class SyncPayloadValidator {
 			case SCHEDULE -> parseSchedule(change);
 			case PAYROLL -> parsePayroll(change);
 			case NOTIFICATION -> parseNotification(change);
-//			default -> throw fail(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + type);
+			default -> throw fail(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + type);
 		};
 	}
 

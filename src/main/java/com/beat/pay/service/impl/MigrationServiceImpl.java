@@ -199,6 +199,7 @@ public class MigrationServiceImpl implements MigrationService {
 						case NOTIFICATION -> migrateNotification(userId, task, change, (NotificationDTO) parsed, now);
 						case SETTINGS -> migrateSettings(userId, task, change, (SettingsDTO) parsed, now);
 						case WORK_RECORD -> migrateWorkRecord(userId, task, change, (WorkRecordDTO) parsed, now);
+						default -> throw new ChangeRejectedException(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + change.getEntityType());
 					};
 					if (outcome != null) {
 						tally(stats, item, parsed, outcome);                         // 第 3 步：计数

@@ -160,6 +160,7 @@ public class SyncServiceImpl implements SyncService {
 			case SCHEDULE -> applySchedule(userId, deviceId, change, (ScheduleDTO) parsed, now);
 			case PAYROLL -> applyPayroll(userId, deviceId, change, (PayrollDTO) parsed, now);
 			case NOTIFICATION -> applyNotification(userId, deviceId, change, (NotificationDTO) parsed, now);
+			default -> throw new ChangeRejectedException(ErrorCode.INVALID_PARAM, "暂不支持的实体类型：" + change.getEntityType());
 		};
 		// 保存变更级幂等记录，仅记录成功处理的变更（accepted 或 CONFLICT）
 		// REJECTED 的不保存幂等，因为客户端可能修复后重试；DUPLICATE 已提前返回
