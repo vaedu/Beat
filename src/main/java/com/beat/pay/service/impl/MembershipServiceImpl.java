@@ -30,6 +30,9 @@ public class MembershipServiceImpl implements MembershipService {
     public MembershipVO get(Long userId) {
         long now = System.currentTimeMillis();
         BeatMembership membership = membershipMapper.selectOne(new LambdaQueryWrapper<BeatMembership>().eq(BeatMembership::getUserId, userId));
+        if (membership == null) {
+            return new MembershipVO(false,false,null);
+        }
         boolean permanent = Boolean.TRUE.equals(membership.getPermanent());
         boolean active = permanent
                 || (membership.getExpiresAt() != null && membership.getExpiresAt() > now);

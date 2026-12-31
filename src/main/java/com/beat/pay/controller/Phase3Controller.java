@@ -1,5 +1,7 @@
 package com.beat.pay.controller;
 
+import com.beat.pay.common.BizException;
+import com.beat.pay.common.ErrorCode;
 import com.beat.pay.dto.iap.IapNotificationRequest;
 import com.beat.pay.dto.phase3.PurchaseConfirmRequest;
 import com.beat.pay.dto.phase3.PurchaseConfirmVO;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 三期接口：会员与积分已实现，其余仍为 TODO */
@@ -37,7 +40,11 @@ public class Phase3Controller {
     private final PointsService pointsService;
 
     @GetMapping("/membership")
-    public Result<MembershipVO> membership() { return Result.ok(membershipService.get(UserContext.userId())); }
+    public Result<MembershipVO> membership(@RequestParam Long userId) {
+        if (!UserContext.userId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        return Result.ok(membershipService.get(userId)); }
 
     @PostMapping("/membership/purchase-confirmations")
     public Result<PurchaseConfirmVO> confirmPurchase(@Valid @RequestBody PurchaseConfirmRequest request) {
