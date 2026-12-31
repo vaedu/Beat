@@ -6,6 +6,7 @@ import com.beat.pay.enums.EntityType;
 import com.beat.pay.enums.UserStatus;
 import com.beat.pay.mapper.*;
 import com.beat.pay.model.EntityCounts;
+import com.beat.pay.service.sync.SyncEntityHandler;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,7 @@ public class JobUtils {
 	private final SysUserDeviceMapper deviceMapper;
 	private final SysUserIdentityMapper identityMapper;
 	private final TransactionTemplate transactionTemplate;
+	private final List<SyncEntityHandler<?>> syncEntityHandlers;
 	// 全局唯一的各个表的删除日志结果，后续所有产生的删除日志结果统一写到此处供最后一步进行返回
 	final WorkRecordResult workRecordResult = new WorkRecordResult();
 	final GoalResult goalResult = new GoalResult();
@@ -326,20 +328,25 @@ public class JobUtils {
 	 */
 	public EntityCounts deleteUserCloudData(Long userId) {
 		EntityCounts deleted = new EntityCounts();
-		deleted.setSegments(segmentMapper.delete(new LambdaQueryWrapper<BeatWorkSegment>()
-				.eq(BeatWorkSegment::getUserId, userId)));
-		deleted.setWorkRecords(recordMapper.delete(new LambdaQueryWrapper<BeatWorkRecord>()
-				.eq(BeatWorkRecord::getUserId, userId)));
-		deleted.setGoals(goalMapper.delete(new LambdaQueryWrapper<BeatGoal>()
-				.eq(BeatGoal::getUserId, userId)));
-		deleted.setSchedules(scheduleMapper.delete(new LambdaQueryWrapper<BeatSchedule>()
-				.eq(BeatSchedule::getUserId, userId)));
-		deleted.setPayrolls(payrollMapper.delete(new LambdaQueryWrapper<BeatPayroll>()
-				.eq(BeatPayroll::getUserId, userId)));
-		deleted.setNotifications(notificationMapper.delete(new LambdaQueryWrapper<BeatNotification>()
-				.eq(BeatNotification::getUserId, userId)));
-		deleted.setSettings(settingsMapper.delete(new LambdaQueryWrapper<BeatUserSettings>()
-				.eq(BeatUserSettings::getUserId, userId)));
+		// purge 为物理删除，删除行数等于当前行数；先统计，实体业务数据统一交给各处理器清理
+		deleted.setSegments(count(segmentMapper.selectCount(new LambdaQueryWrapper<BeatWorkSegment>()
+				.eq(BeatWorkSegment::getUserId, userId))));
+		deleted.setWorkRecords(count(recordMapper.selectCount(new LambdaQueryWrapper<BeatWorkRecord>()
+				.eq(BeatWorkRecord::getUserId, userId))));
+		deleted.setGoals(count(goalMapper.selectCount(new LambdaQueryWrapper<BeatGoal>()
+				.eq(BeatGoal::getUserId, userId))));
+		deleted.setSchedules(count(scheduleMapper.selectCount(new LambdaQueryWrapper<BeatSchedule>()
+				.eq(BeatSchedule::getUserId, userId))));
+		deleted.setPayrolls(count(payrollMapper.selectCount(new LambdaQueryWrapper<BeatPayroll>()
+				.eq(BeatPayroll::getUserId, userId))));
+		deleted.setNotifications(count(notificationMapper.selectCount(new LambdaQueryWrapper<BeatNotification>()
+				.eq(BeatNotification::getUserId, userId))));
+		deleted.setSettings(count(settingsMapper.selectCount(new LambdaQueryWrapper<BeatUserSettings>()
+				.eq(BeatUserSettings::getUserId, userId))));
+		// 遍历处理器清理业务数据；WorkRecord 处理器内部先删分段再删记录，保留原有依赖顺序
+		for (SyncEntityHandler<?> handler : syncEntityHandlers) {
+			handler.purge(userId);
+		}
 		deleted.setTimerSessions(timerSessionMapper.delete(new LambdaQueryWrapper<BeatTimerSession>()
 				.eq(BeatTimerSession::getUserId, userId)));
 		deleted.setSyncChanges(changeMapper.delete(new LambdaQueryWrapper<BeatSyncChange>()
@@ -349,6 +356,10 @@ public class JobUtils {
 		deleted.setMigrationTasks(migrationTaskMapper.delete(new LambdaQueryWrapper<BeatMigrationTask>()
 				.eq(BeatMigrationTask::getUserId, userId)));
 		return deleted;
+	}
+
+	private int count(Long value) {
+		return value == null ? 0 : value.intValue();
 	}
 
 	/**

@@ -1,4 +1,4 @@
-package com.beat.pay.enums;
+package com.beat.pay.service.sync;
 
 public enum LwwAction {
 	INSERT,// 当前没有这一行，新建
